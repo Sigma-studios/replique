@@ -140,6 +140,7 @@ fn pair_backup_and_mirror_over_sftp() {
                 known_hosts: vec![],
                 ..storage.clone()
             },
+            layout: MirrorLayout::Restic,
         }];
     });
 

@@ -13,7 +13,7 @@ every new message or field.
 | `job_spec_backup.json`, `job_spec_manual.json`, `job_spec_mirror.json` | `JobSpec` | `PUT /jobs/{name}` body |
 | `ack.json` | `Ack` | `PUT /jobs/{name}` reply |
 | `device_config.json` | `DeviceConfig` | `GET /device/config` reply |
-| `mirror_sources.json` | `MirrorSources` | `GET /mirror-sources` reply |
+| `mirror_sources.json` | `MirrorSources` | `GET /mirror-sources` reply: a source without `layout` (an older server: restic), a partage one |
 | `run_start.json` | `StartRun` | `POST /runs` body |
 | `run_start_reply.json` | `StartRunReply` | `POST /runs` reply |
 | `run_progress.json`, `run_progress_phase.json` | `Progress` | `POST /runs/{id}/progress` body |

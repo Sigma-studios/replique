@@ -230,6 +230,42 @@ pub struct MirrorSource {
     /// home is the repository folder, so `repo_path` is `/home`, and the folder
     /// holds the twin's own `.ssh/`, which a copy should skip.
     pub storage: StorageInfo,
+    /// What the source writes there, which decides the files a copy can check
+    /// against their names. Absent (an older server): `restic`.
+    #[serde(default)]
+    pub layout: MirrorLayout,
+}
+
+/// The layout of a mirror source's folder. Both are flat stores of files named
+/// by the SHA-256 of their contents, never rewritten once written, so a copy
+/// verifies them without any password; they differ in where those files are.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MirrorLayout {
+    /// A restic repository: `data/`, `index/` and `snapshots/` are named by
+    /// their hash; the file names in `snapshots/` are the snapshot ids.
+    #[default]
+    Restic,
+    /// partage's store: `objects/` (one file per file version) and
+    /// `manifests/` (snapshots of the whole tree) are named by their hash; the
+    /// file names in `manifests/` are its snapshot ids. `tmp/` holds uploads in
+    /// progress.
+    Partage,
+    /// A layout added after this peer was built. A client cannot tell which of
+    /// its files to check, so it refuses to mirror it rather than copy it
+    /// unverified.
+    #[serde(other)]
+    Other,
+}
+
+impl MirrorLayout {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MirrorLayout::Restic => "restic",
+            MirrorLayout::Partage => "partage",
+            MirrorLayout::Other => "other",
+        }
+    }
 }
 
 #[cfg(test)]

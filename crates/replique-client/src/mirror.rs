@@ -7,6 +7,9 @@
 //! catches corruption without decrypting anything. Files that vanish from the
 //! source (the phone never prunes, so this should not happen) are moved aside
 //! and kept for a while rather than deleted.
+//!
+//! partage's store works the same way with other folders (`objects/`,
+//! `manifests/`): the source's layout, listed by the server, says which.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -16,7 +19,8 @@ use std::process::{Command, Stdio};
 
 use chrono::{DateTime, NaiveDateTime, Utc};
 use replique_proto::{
-    FinishRun, MirrorSource, MirrorSources, MirrorSummary, Progress, RunError, RunKind, RunStatus,
+    FinishRun, MirrorLayout, MirrorSource, MirrorSources, MirrorSummary, Progress, RunError,
+    RunKind, RunStatus,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -30,10 +34,42 @@ use crate::signals::Stop;
 use crate::state::{Kind, State};
 use crate::{Error, log};
 
-/// The folders of a restic repository whose files are named by their hash.
-/// `config` and `keys/` are not (a key file is named by a random id), and
-/// `locks/` is transient and not copied.
-const HASHED_DIRS: &[&str] = &["data", "index", "snapshots"];
+/// Where a layout keeps the files named by their hash, and which of those
+/// folders holds the snapshots.
+struct Layout {
+    hashed: &'static [&'static str],
+    snapshots: &'static str,
+    /// Folders of the source a copy leaves out (rclone filters).
+    excludes: &'static [&'static str],
+}
+
+/// A restic repository. `config` and `keys/` are not named by their hash (a key
+/// file is named by a random id); `locks/` is transient and not copied.
+const RESTIC: Layout = Layout {
+    hashed: &["data", "index", "snapshots"],
+    snapshots: "snapshots",
+    // Locks are short-lived files of a running backup on the source; the copy
+    // is never written to, so it needs none.
+    excludes: &["/locks/**"],
+};
+
+/// partage's store: one object per file version, and manifests (snapshots of
+/// the whole tree), both named by their hash and never rewritten. `tmp/` holds
+/// uploads in progress, renamed into `objects/` once complete: never worth a
+/// copy.
+const PARTAGE: Layout = Layout {
+    hashed: &["objects", "manifests"],
+    snapshots: "manifests",
+    excludes: &["/tmp/**"],
+};
+
+fn layout(l: MirrorLayout) -> Option<&'static Layout> {
+    match l {
+        MirrorLayout::Restic => Some(&RESTIC),
+        MirrorLayout::Partage => Some(&PARTAGE),
+        MirrorLayout::Other => None,
+    }
+}
 
 const REMOVED_STAMP: &str = "%Y-%m-%dT%H%M%SZ";
 
@@ -63,11 +99,16 @@ pub fn run(
         ));
     };
     let source_id = job.mirror_source.clone().unwrap_or_default();
-    let source = match &job.mirror_from {
-        Some(from) => Source {
-            remote: from.clone(),
-            flags: vec![],
-        },
+    // The configured layout wins; otherwise the server's word for the source.
+    // A path given by hand has no listing: a restic repository unless said.
+    let (source, listed) = match &job.mirror_from {
+        Some(from) => (
+            Source {
+                remote: from.clone(),
+                flags: vec![],
+            },
+            MirrorLayout::Restic,
+        ),
         None => {
             if source_id.is_empty() {
                 return Ok(refuse(
@@ -78,12 +119,23 @@ pub fn run(
             }
             match find_source(&reporter, state, &source_id) {
                 Ok(s) => match sftp_source(state, &s) {
-                    Ok(src) => src,
+                    Ok(src) => (src, s.layout),
                     Err(e) => return Ok(refuse(&reporter, RunKind::Mirror, e.to_string())),
                 },
                 Err(e) => return Ok(refuse(&reporter, RunKind::Mirror, e.to_string())),
             }
         }
+    };
+    let Some(layout) = layout(job.mirror_layout.unwrap_or(listed)) else {
+        // Copying files this client cannot check would look like a verified
+        // copy without being one.
+        return Ok(refuse(
+            &reporter,
+            RunKind::Mirror,
+            format!(
+                "mirror job {name}: the source's layout is unknown to this replique-client; update it"
+            ),
+        ));
     };
 
     let mut run = reporter.start(RunKind::Mirror);
@@ -126,7 +178,7 @@ pub fn run(
     // with --immutable, so it would refuse to replace them, and the copy would
     // fail the same way every night; removed, they come back whole below. One
     // still wrong after that fresh copy is wrong on the source.
-    let recheck = verify(&dest, &previous, stop, |_| {});
+    let recheck = verify(&dest, layout, &previous, stop, |_| {});
     let mut fetched_again: BTreeSet<String> = BTreeSet::new();
     for rel in &recheck.mismatches {
         match fs::remove_file(dest.join(rel)) {
@@ -147,10 +199,6 @@ pub fn run(
         dest.to_string_lossy().into_owned(),
         "--backup-dir".into(),
         backup_dir.to_string_lossy().into_owned(),
-        // Locks are short-lived files of a running backup on the source; the
-        // copy is never written to, so it needs none.
-        "--exclude".into(),
-        "/locks/**".into(),
         // The source's read-only login keeps its authorized_keys inside the
         // repository folder (its home is that folder, so it cannot share the
         // writable login's keys). Who may read the source is not part of its
@@ -160,8 +208,8 @@ pub fn run(
         // A file the source is still uploading under a temporary name.
         "--exclude".into(),
         "*.partial".into(),
-        // restic never rewrites a file: one changing in place is corruption, and
-        // must not overwrite the good copy.
+        // Neither restic nor partage ever rewrites a file: one changing in place
+        // is corruption, and must not overwrite the good copy.
         "--immutable".into(),
         "--use-json-log".into(),
         "--stats".into(),
@@ -169,6 +217,10 @@ pub fn run(
         "--stats-log-level".into(),
         "NOTICE".into(),
     ];
+    for e in layout.excludes {
+        args.push("--exclude".into());
+        args.push((*e).into());
+    }
     // A file the source is still writing: the phone's rclone uploads each
     // pack in place, under its final name, so a copy taken meanwhile is cut
     // short (and fails its hash check). Restic never touches a file again
@@ -195,7 +247,9 @@ pub fn run(
 
     let copy = sync(&rclone, &args, stop, |p| reporter.progress(&mut run, p));
 
-    let mut verify = verify(&dest, &previous, stop, |p| reporter.progress(&mut run, p));
+    let mut verify = verify(&dest, layout, &previous, stop, |p| {
+        reporter.progress(&mut run, p)
+    });
 
     // Sort what does not match its name. Wrong again after this run's fresh
     // copy: the file on the source is wrong. Wrong at its first sighting: one
@@ -249,12 +303,7 @@ pub fn run(
             Err(e) => log!("{rel}: broken on the source; cannot record it there ({e})"),
         }
     }
-    verify.snapshot_ids = verify
-        .verified
-        .keys()
-        .filter_map(|k| k.strip_prefix("snapshots/"))
-        .map(str::to_string)
-        .collect();
+    verify.snapshot_ids = snapshot_ids(layout, &verify.verified);
     save_verified(state, name, &verify.verified);
     save_source_broken(state, name, &broken);
 
@@ -565,8 +614,9 @@ pub struct Verified {
 
 /// Hashes every hash-named file not verified before (or whose size changed)
 /// and compares with its name.
-pub fn verify(
+fn verify(
     root: &Path,
+    layout: &Layout,
     previous: &BTreeMap<String, u64>,
     stop: &Stop,
     mut progress: impl FnMut(Progress),
@@ -576,7 +626,7 @@ pub fn verify(
     for (rel, path, size) in walk(root) {
         out.total_bytes += size;
         let top = rel.split('/').next().unwrap_or("");
-        if !HASHED_DIRS.contains(&top) || rel.ends_with(".partial") {
+        if !layout.hashed.contains(&top) || rel.ends_with(".partial") {
             continue;
         }
         if previous.get(&rel) == Some(&size) {
@@ -622,13 +672,40 @@ pub fn verify(
             }
         }
     }
-    out.snapshot_ids = out
-        .verified
-        .keys()
-        .filter_map(|k| k.strip_prefix("snapshots/"))
-        .map(str::to_string)
-        .collect();
+    out.snapshot_ids = snapshot_ids(layout, &out.verified);
     out
+}
+
+/// The snapshot ids present in the copy: the names of the verified files in
+/// the layout's snapshot folder.
+fn snapshot_ids(layout: &Layout, verified: &BTreeMap<String, u64>) -> Vec<String> {
+    verified
+        .keys()
+        .filter_map(|k| k.strip_prefix(layout.snapshots)?.strip_prefix('/'))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The layout of a mirror job's source as known without the server: the
+/// configured one, else the one in the last listing it sent.
+pub fn known_layout(state: &State, job: &JobConfig) -> MirrorLayout {
+    if let Some(l) = job.mirror_layout {
+        return l;
+    }
+    if job.mirror_from.is_some() {
+        return MirrorLayout::Restic;
+    }
+    let cached = fs::read_to_string(state.mirror_dir().join("sources.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<MirrorSources>(&t).ok());
+    cached
+        .and_then(|c| {
+            c.sources
+                .into_iter()
+                .find(|s| Some(&s.device_id) == job.mirror_source.as_ref())
+        })
+        .map(|s| s.layout)
+        .unwrap_or_default()
 }
 
 fn sha256_hex(path: &Path) -> std::io::Result<String> {
@@ -849,17 +926,90 @@ mod tests {
         put(r, "keys/0123", b"random id, not a hash");
         put(r, "config", b"not a hash either");
 
-        let v = verify(r, &BTreeMap::new(), &Stop::never(), |_| {});
+        let v = verify(r, &RESTIC, &BTreeMap::new(), &Stop::never(), |_| {});
         assert_eq!(v.hashed, 3);
         assert_eq!(v.new_files, 2);
         assert_eq!(v.mismatches, [format!("index/{}", hex(b"index"))]);
         assert_eq!(v.snapshot_ids, [hex(snap)]);
 
         // A second pass hashes only what was not verified (the bad index).
-        let again = verify(r, &v.verified, &Stop::never(), |_| {});
+        let again = verify(r, &RESTIC, &v.verified, &Stop::never(), |_| {});
         assert_eq!(again.hashed, 1);
         assert_eq!(again.new_files, 0);
         assert_eq!(again.mismatches.len(), 1);
+    }
+
+    #[test]
+    fn verifies_partage_names_once() {
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path();
+        let object = b"one version of a file, encrypted";
+        let manifest = b"the whole tree, encrypted";
+        put(
+            r,
+            &format!("objects/{}/{}", &hex(object)[..2], hex(object)),
+            object,
+        );
+        put(r, &format!("manifests/{}", hex(manifest)), manifest);
+        let bad = format!("objects/{}/{}", &hex(b"object")[..2], hex(b"object"));
+        put(r, &bad, b"corrupted");
+        // Not hash-named, or not partage's: never hashed.
+        put(r, "tmp/5f2c.partial", b"an upload in progress");
+        put(r, "tmp/notes", b"anything");
+        put(r, &format!("snapshots/{}", hex(b"x")), b"x"); // not partage's folder
+        put(r, "README", b"not a hash");
+
+        let v = verify(r, &PARTAGE, &BTreeMap::new(), &Stop::never(), |_| {});
+        assert_eq!(v.hashed, 3);
+        assert_eq!(v.new_files, 2);
+        assert_eq!(v.mismatches, [bad]);
+        // The manifests are the snapshots; restic's folder means nothing here.
+        assert_eq!(v.snapshot_ids, [hex(manifest)]);
+
+        let again = verify(r, &PARTAGE, &v.verified, &Stop::never(), |_| {});
+        assert_eq!(again.hashed, 1);
+        assert_eq!(again.new_files, 0);
+        assert_eq!(again.mismatches.len(), 1);
+
+        // The same store read as restic's checks none of its files.
+        let restic = verify(r, &RESTIC, &BTreeMap::new(), &Stop::never(), |_| {});
+        assert_eq!(restic.snapshot_ids, [hex(b"x")]);
+        assert!(!restic.verified.keys().any(|k| k.starts_with("objects/")));
+    }
+
+    #[test]
+    fn layouts() {
+        assert!(layout(MirrorLayout::Restic).is_some_and(|l| l.snapshots == "snapshots"));
+        assert!(layout(MirrorLayout::Partage).is_some_and(|l| l.excludes == ["/tmp/**"]));
+        // A layout from a newer server: refused rather than copied unchecked.
+        assert!(layout(MirrorLayout::Other).is_none());
+    }
+
+    #[test]
+    fn layout_without_the_server() {
+        let d = tempfile::tempdir().unwrap();
+        let state = State::new(d.path().to_path_buf());
+        let job = JobConfig {
+            kind: replique_proto::JobKind::Mirror,
+            mirror_source: Some("dev_DRIVE".into()),
+            ..JobConfig::default()
+        };
+        // Nothing cached: a restic repository, as before layouts.
+        assert_eq!(known_layout(&state, &job), MirrorLayout::Restic);
+        fs::create_dir_all(state.mirror_dir()).unwrap();
+        fs::write(
+            state.mirror_dir().join("sources.json"),
+            r#"{"sources":[{"device_id":"dev_DRIVE","device_name":"partage","layout":"partage",
+               "storage":{"host":"h","port":23,"username":"u","repo_path":"/home"}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(known_layout(&state, &job), MirrorLayout::Partage);
+        // The configuration wins.
+        let forced = JobConfig {
+            mirror_layout: Some(MirrorLayout::Restic),
+            ..job
+        };
+        assert_eq!(known_layout(&state, &forced), MirrorLayout::Restic);
     }
 
     #[test]

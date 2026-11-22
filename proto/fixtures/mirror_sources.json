@@ -9,6 +9,17 @@
         "username": "u123456-sub4",
         "repo_path": "/home"
       }
+    },
+    {
+      "device_id": "dev_01JDA7K3M5N8P2Q4R6S9T1V3WX",
+      "device_name": "partage",
+      "storage": {
+        "host": "u123456.your-storagebox.de",
+        "port": 23,
+        "username": "u123456-sub8",
+        "repo_path": "/home"
+      },
+      "layout": "partage"
     }
   ]
 }

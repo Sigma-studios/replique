@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use replique_proto::{JobKind, JobRules, JobSpec, Retention};
+use replique_proto::{JobKind, JobRules, JobSpec, MirrorLayout, Retention};
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
@@ -100,6 +100,11 @@ pub struct JobConfig {
     /// (rclone's `--min-age`; `15m` when absent, `0` to copy everything).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirror_min_age: Option<String>,
+    /// What the source holds (`restic` or `partage`), which decides the files
+    /// checked against their names. Absent: what the server lists for the
+    /// source, or `restic` with `mirror_from`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror_layout: Option<MirrorLayout>,
 }
 
 fn backup() -> JobKind {
@@ -133,6 +138,7 @@ impl Default for JobConfig {
             keep_removed_days: DEFAULT_KEEP_REMOVED_DAYS,
             mirror_from: None,
             mirror_min_age: None,
+            mirror_layout: None,
         }
     }
 }

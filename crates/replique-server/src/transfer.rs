@@ -65,7 +65,7 @@ pub fn of_run(run: &Run) -> Option<Transfer> {
         .or_else(|| {
             f.summary
                 .as_ref()
-                .map(|s| s.data_added_packed)
+                .map(|s| s.bytes_added())
                 .filter(|b| *b > 0)
         })
         .or_else(|| f.mirror.as_ref().map(|m| m.bytes_copied).filter(|b| *b > 0))?;

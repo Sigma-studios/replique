@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::StorageInfo;
+use crate::{MirrorLayout, StorageInfo};
 
 /// A pairing code is valid this long after the website creates it, and once.
 pub const PAIRING_CODE_TTL_SECS: u64 = 15 * 60;
@@ -11,13 +11,18 @@ pub const PAIRING_CODE_TTL_SECS: u64 = 15 * 60;
 pub const PAIRING_SCHEME: &str = "replique";
 
 /// What kind of machine a device is. Decides which screens the website shows
-/// for it (the phone rules editor only for `android`) and nothing else.
+/// for it (the phone rules editor only for `android`, no restic restore for
+/// `facade` and `partage`) and how a mirror of it is verified
+/// (`MirrorSource::layout`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DeviceKind {
     Nixos,
     Android,
     Facade,
+    /// partage, the file-sharing app: its Drive files in its own encrypted,
+    /// content-addressed store instead of a restic repository.
+    Partage,
     /// Also what an older peer reads for a kind added after it was built.
     #[serde(other)]
     Other,
@@ -29,7 +34,24 @@ impl DeviceKind {
             DeviceKind::Nixos => "nixos",
             DeviceKind::Android => "android",
             DeviceKind::Facade => "facade",
+            DeviceKind::Partage => "partage",
             DeviceKind::Other => "other",
+        }
+    }
+
+    /// Whether the device's folder on the box is a restic repository, which
+    /// the website can unlock with its password. façade and partage encrypt
+    /// with their own keys, in their own formats.
+    pub fn uses_restic(self) -> bool {
+        !matches!(self, DeviceKind::Facade | DeviceKind::Partage)
+    }
+
+    /// How a mirror of this device's folder is laid out, so the mirroring
+    /// device knows which files are named by their hash.
+    pub fn mirror_layout(self) -> MirrorLayout {
+        match self {
+            DeviceKind::Partage => MirrorLayout::Partage,
+            _ => MirrorLayout::Restic,
         }
     }
 }

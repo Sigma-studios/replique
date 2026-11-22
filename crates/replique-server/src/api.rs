@@ -550,15 +550,19 @@ async fn mirror_sources(
                 username,
                 repo_path,
             },
+            // A partage store is hash-named in other folders than a restic
+            // repository; the mirroring device checks the right ones.
+            layout: source.kind.mirror_layout(),
         });
     }
     Ok(Json(MirrorSources { sources }))
 }
 
 /// Kinds the website lets the admin pick.
-pub const KINDS: [DeviceKind; 4] = [
+pub const KINDS: [DeviceKind; 5] = [
     DeviceKind::Nixos,
     DeviceKind::Android,
     DeviceKind::Facade,
+    DeviceKind::Partage,
     DeviceKind::Other,
 ];

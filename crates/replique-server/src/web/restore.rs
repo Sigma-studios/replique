@@ -30,6 +30,12 @@ fn repo_and_device(app: &App, id: &str) -> Result<(Repository, Device), WebError
             "This device is a façade server: its copies are in façade's own encrypted format, not restic. Restore them through façade (facade backup restore … --from offsite) with its offsite key.",
         ));
     }
+    // Nor behind a partage device's: its store is encrypted with partage's keys.
+    if device.kind == replique_proto::DeviceKind::Partage {
+        return Err(WebError::bad_request(
+            "This device is partage: its Drive files are in partage's own encrypted store, not restic. Restore them from partage, which reads that store with its own keys.",
+        ));
+    }
     Ok((repo, device))
 }
 

@@ -48,6 +48,7 @@ fn kind_label(kind: DeviceKind) -> &'static str {
         DeviceKind::Nixos => "NixOS",
         DeviceKind::Android => "Android",
         DeviceKind::Facade => "façade",
+        DeviceKind::Partage => "partage",
         DeviceKind::Other => "Other",
     }
 }
@@ -144,7 +145,7 @@ fn last_run_line(run: &Run) -> Markup {
         .finish
         .as_ref()
         .and_then(|f| f.summary.as_ref())
-        .map(|s| s.data_added_packed);
+        .map(|s| s.bytes_added());
     html! {
         span.small.muted {
             (run_kind(run.kind)) " " (fmt::when(run.finished_at.unwrap_or(run.started_at)))
@@ -645,14 +646,19 @@ fn pairing_block(app: &App, ctx: &Ctx, device: &Device) -> anyhow::Result<Markup
                                 p { "On the façade server, as root, pair with this code as façade's README explains ("
                                     a href="https://github.com/Sigma-studios/facade#offsite-copies" { "Offsite copies" } ", “A sub-account from Réplique”), with "
                                     code { (app.config.public_url) } " as the URL." }
+                            } @else if device.kind == DeviceKind::Partage {
+                                p { "In partage: Settings → Storage Box → Connect to Réplique, then paste this server's URL and the code:" }
+                                div.copy { code { (app.config.public_url) } button type="button" data-copy=(app.config.public_url) { "Copy" } }
                             } @else {
                                 p { "On the device, run:" }
                             }
-                            @if device.kind != DeviceKind::Facade {
+                            @if device.kind.uses_restic() {
                                 div.copy { code { (cli) } button type="button" data-copy=(cli) { "Copy" } }
                             }
                             @if device.kind == DeviceKind::Facade {
                                 p.small.muted { "façade installs its own SSH key and encrypts its copies with a key it generates; save that key in your password manager when façade shows it." }
+                            } @else if device.kind == DeviceKind::Partage {
+                                p.small.muted { "partage installs its own SSH key and encrypts its files with its own keys; keep what partage asks you to save in your password manager." }
                             } @else {
                                 p.small.muted { "The device generates its SSH key and its restic password itself; save that password in your password manager when it shows it." }
                             }
@@ -700,11 +706,11 @@ fn source_broken_note(app: &App, job: &Job) -> Markup {
     let Some(found) = latest.and_then(|r| crate::mirrors::of_run(app, &r).ok().flatten()) else {
         return html! {};
     };
-    let source = app
-        .store
-        .device(&found.source_device_id)
-        .ok()
-        .flatten()
+    let source_device = app.store.device(&found.source_device_id).ok().flatten();
+    let partage = source_device
+        .as_ref()
+        .is_some_and(|d| d.kind == DeviceKind::Partage);
+    let source = source_device
         .map(|d| d.name)
         .unwrap_or_else(|| "the source".into());
     let vouched = crate::mirrors::vouched_at(app, &found.source_device_id, found.since)
@@ -714,13 +720,18 @@ fn source_broken_note(app: &App, job: &Job) -> Markup {
         div.notice {
             p style="margin: 0 0 0.3rem" {
                 strong { (alerts::plural(found.files.len() as u64, "file")) " broken on " (source) "'s side" }
-                ", left out of this copy. A fresh download of each is still not what its name says: the file on the box is wrong, usually a pack an interrupted upload left behind, which restic never indexed."
+                ", left out of this copy. A fresh download of each is still not what its name says: the file on the box is wrong, "
+                @if partage {
+                    "although partage only gives a file its name once its upload is complete. Damage on the box, or a bug in partage."
+                } @else {
+                    "usually a pack an interrupted upload left behind, which restic never indexed."
+                }
             }
             p.small style="margin: 0 0 0.3rem" {
                 @if let Some(at) = vouched {
                     span.status.good { "Harmless" } " " (source) "'s check passed " (fmt::when(at)) ", after they appeared: nothing uses them."
                 } @else {
-                    span.status.warning { "Not settled yet" } " Seen since " (fmt::datetime(found.since)) ". " (source) "'s next passing check makes them harmless (a truncated pack in use would fail it); until then this copy does not count for “free up space”."
+                    span.status.warning { "Not settled yet" } " Seen since " (fmt::datetime(found.since)) ". " (source) "'s next passing check makes them harmless (" @if partage { "a broken object in use would fail it" } @else { "a truncated pack in use would fail it" } "); until then this copy does not count for “free up space”."
                 }
                 " A prune on " (source) " would remove them."
             }
@@ -918,7 +929,7 @@ fn device_live(app: &App, ctx: &Ctx, device: &Device) -> anyhow::Result<Markup> 
                                     td { (job_names.get(&r.job_id).map(String::as_str).unwrap_or("?")) " " span.muted.small { (run_kind(r.kind)) } }
                                     td { (status_chip(r.status)) }
                                     td.num.hide-narrow { @if let Some(f) = r.finished_at { (fmt::duration(f - r.started_at)) } }
-                                    td.num { @if let Some(s) = r.finish.as_ref().and_then(|f| f.summary.as_ref()) { (fmt::bytes(s.data_added_packed as i64)) } }
+                                    td.num { @if let Some(s) = r.finish.as_ref().and_then(|f| f.summary.as_ref()) { (fmt::bytes(s.bytes_added() as i64)) } }
                                     td.hide-narrow { (run_details(r)) }
                                 }
                             }
@@ -1014,6 +1025,8 @@ pub async fn device(
                     @if let Some(repo) = &repo {
                         @if device.kind == DeviceKind::Facade {
                             dt { "Offsite copy" } dd { span.mono { (format!("sftp:{}@{}:{}", repo.username, repo.host, repo.repo_path)) } " (port " (repo.port) "), in façade's own encrypted format" }
+                        } @else if device.kind == DeviceKind::Partage {
+                            dt { "Store" } dd { span.mono { (format!("sftp:{}@{}:{}", repo.username, repo.host, repo.repo_path)) } " (port " (repo.port) "), in partage's own encrypted format" }
                         } @else {
                             dt { "Repository" } dd.mono { (format!("sftp:{}@{}:{}", repo.username, repo.host, repo.repo_path)) " (port " (repo.port) ")" }
                         }
@@ -1024,7 +1037,7 @@ pub async fn device(
                 }
                 @if let Some(repo) = &repo {
                     div.actions style="margin-top: 0.6rem" {
-                        @if device.paired_at.is_some() && device.kind != DeviceKind::Facade {
+                        @if device.paired_at.is_some() && device.kind.uses_restic() {
                             @if app.unlocks.is_unlocked(&admin.session, &repo.id, idle) {
                                 a.button.primary href={ "/repos/" (repo.id) "/snapshots" } { "Browse snapshots" }
                             } @else {
@@ -1044,6 +1057,15 @@ pub async fn device(
                             a href="https://github.com/Sigma-studios/facade#offsite-copies" { "façade's README" } " has the steps."
                         }
                     }
+                    @if device.kind == DeviceKind::Partage {
+                        // partage encrypts every object and manifest with its
+                        // own keys: no restic password opens this folder.
+                        p.small.muted style="margin-top: 0.6rem" {
+                            "This is not a restic repository: partage encrypts its Drive files itself, so they cannot be browsed here. "
+                            "Restore from partage, which reads this store with its own keys. "
+                            "A mirror of it (Mirrors, on the PC's page) is a byte copy of the store, each file checked against its name; reading it takes partage's keys too."
+                        }
+                    }
                 }
             }
             @if let (Some(repo), true) = (&repo, device.paired_at.is_some()) {
@@ -1059,7 +1081,8 @@ pub async fn device(
             @if device.kind == DeviceKind::Android {
                 (watched_card(&app, &device))
             }
-            @if device.kind != DeviceKind::Android && device.paired_at.is_some() {
+            // partage only writes its own store: it runs no mirror job.
+            @if !matches!(device.kind, DeviceKind::Android | DeviceKind::Partage) && device.paired_at.is_some() {
                 h2 { "Mirrors" }
                 div.card {
                     p.small.muted { "This device can keep an encrypted byte copy of another device's repository, pulled through that repository's read-only login. It needs no password and cannot read it." }
@@ -1174,7 +1197,7 @@ pub async fn remove_form(
                     (csrf_field(&ctx))
                     p { "Its sub-accounts are deleted on the Storage Box, its report token stops working, and its runs and measurements are forgotten here." }
                     label.inline { input type="radio" name="data" value="keep" checked; "Keep its backups on the box" }
-                    @if let Some(r) = &repo { p.small.muted style="margin: -0.4rem 0 0 1.6rem" { "They stay in " code { (r.home_directory) } ", reachable with the main account; " @if device.kind == DeviceKind::Facade { "façade can still restore them with its offsite key." } @else { "restic can still restore them." } } }
+                    @if let Some(r) = &repo { p.small.muted style="margin: -0.4rem 0 0 1.6rem" { "They stay in " code { (r.home_directory) } ", reachable with the main account; " @if device.kind == DeviceKind::Facade { "façade can still restore them with its offsite key." } @else if device.kind == DeviceKind::Partage { "partage can still read them with its own keys." } @else { "restic can still restore them." } } }
                     label.inline { input type="radio" name="data" value="delete"; "Delete its backups too" }
                     @if repo.as_ref().is_some_and(|r| r.adopted) {
                         div.notice.warn { "This sub-account was adopted, not created by Réplique." }

@@ -96,7 +96,9 @@ restic must be on the `PATH` (or set `[restore] restic`).
    the test message.
 4. **Add device**: a name and a kind. Réplique creates the sub-accounts and shows
    a pairing code, as a QR code for the phone and as a command for computers
-   (`replique-client pair <url> <code>`), valid 15 minutes.
+   (`replique-client pair <url> <code>`), valid 15 minutes. For partage (kind
+   *partage*), paste the server's URL and the code in partage: Settings →
+   Storage Box → Connect to Réplique.
 
 `replique-server check-config` validates a configuration file and exits.
 
@@ -293,7 +295,9 @@ without a size change passes the plain check; the source's
 The Problems page also lists what is not set up (no token, no webhook) and
 Discord deliveries that failed.
 
-**Restores on the website** keep the typed password in memory only, under the
+**Restores on the website** are for restic repositories: a façade or partage
+device's folder is in its own encrypted format, so its page says how to restore
+through that software instead. They keep the typed password in memory only, under the
 browser session that typed it, and forget it after 15 minutes without use, at
 logout, or when the session expires. restic gets it on its standard input,
 never in its arguments or environment, and the server never logs it (a test

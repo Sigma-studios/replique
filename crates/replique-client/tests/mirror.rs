@@ -229,6 +229,90 @@ fn a_mirror_the_server_does_not_list_fails_with_a_reason() {
     assert!(!c.run(&["mirror", "home"]).status.success());
 }
 
+#[test]
+fn mirror_of_a_partage_store() {
+    let mock = Mock::start();
+    let c = Client::new();
+    c.pair(&mock);
+    let root = c.root();
+    let store = root.join("partage-store");
+    let hex = |b: &[u8]| format!("{:x}", Sha256::digest(b));
+    let object = |b: &[u8]| format!("objects/{}/{}", &hex(b)[..2], hex(b));
+    write(
+        &store,
+        &object(b"report.pdf, version 1"),
+        "report.pdf, version 1",
+    );
+    write(
+        &store,
+        &object(b"report.pdf, version 2"),
+        "report.pdf, version 2",
+    );
+    let manifest = hex(b"the tree");
+    write(&store, &format!("manifests/{manifest}"), "the tree");
+    // Uploads in progress, renamed into objects/ once complete.
+    write(&store, "tmp/0f3a9c.partial", "half an object");
+    write(&store, "tmp/0f3a9d", "an upload under another name");
+
+    let copy = root.join("Backups/drive");
+    c.write_config(json!({
+        "server": mock.url,
+        "jobs": { "drive": {
+            "kind": "mirror",
+            "mirror_source": "dev_DRIVE",
+            "mirror_path": copy,
+            "mirror_from": store,
+            "mirror_min_age": "0",
+            "mirror_layout": "partage",
+        }}
+    }));
+    assert_eq!(c.run(&["mirror", "drive"]).status.code(), Some(0));
+    let first = mock.with(|r| r.runs_of(RunKind::Mirror)[0].finish.clone().unwrap());
+    assert_eq!(first.status, RunStatus::Success);
+    let m = first.mirror.unwrap();
+    assert_eq!(m.snapshot_ids, std::slice::from_ref(&manifest));
+    assert_eq!(m.files_copied, 3, "{m:?}");
+    assert_eq!(m.files_verified, 3);
+    assert!(m.hash_mismatches.is_empty() && m.source_mismatches.is_empty());
+    assert!(copy.join(object(b"report.pdf, version 2")).is_file());
+    assert!(
+        !copy.join("tmp").exists(),
+        "uploads in progress are not copied"
+    );
+
+    // An object wrong on the source: left out, reported, the run succeeds.
+    let bogus = object(b"what the name promises");
+    write(&store, &bogus, "something else");
+    assert_eq!(c.run(&["mirror", "drive"]).status.code(), Some(0));
+    let second = mock.with(|r| r.runs_of(RunKind::Mirror)[1].finish.clone().unwrap());
+    assert_eq!(second.status, RunStatus::Success);
+    let m2 = second.mirror.unwrap();
+    assert_eq!(m2.source_mismatches, std::slice::from_ref(&bogus));
+    assert_eq!(m2.snapshot_ids, [manifest]);
+    assert!(!copy.join(&bogus).exists());
+
+    // The copy is no restic repository: `restic <job>` says so.
+    let out = c.run(&["restic", "drive", "snapshots"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("partage store"));
+
+    // A layout this client does not know: refused, not copied unchecked.
+    c.write_config(json!({
+        "server": mock.url,
+        "jobs": { "drive": {
+            "kind": "mirror",
+            "mirror_source": "dev_DRIVE",
+            "mirror_path": copy,
+            "mirror_from": store,
+            "mirror_layout": "from-the-future",
+        }}
+    }));
+    assert_eq!(c.run(&["mirror", "drive"]).status.code(), Some(1));
+    let third = mock.with(|r| r.runs_of(RunKind::Mirror)[2].finish.clone().unwrap());
+    assert_eq!(third.status, RunStatus::Failed);
+    assert!(third.message.unwrap().contains("layout is unknown"));
+}
+
 fn walkdir(root: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
     let mut pending = vec![root.to_path_buf()];

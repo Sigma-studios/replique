@@ -247,15 +247,16 @@ spooled.
 ### Mirror jobs
 
 A mirror keeps an encrypted byte copy of another device's repository, the phone's
-on the PC. Assign it on the website: the server adds this device's key to the
-source's read-only twin login and lists that login in `GET /mirror-sources`
-(cached in `mirror/sources.json`, so a mirror runs while the server is down).
-Each run:
+on the PC, or of partage's Drive store. Assign it on the website: the server
+adds this device's key to the source's read-only twin login and lists that
+login in `GET /mirror-sources`, with the source's layout (`restic`, or `partage`
+for a partage device), cached in `mirror/sources.json` so a mirror runs while
+the server is down. Each run:
 
 1. `rclone sync` from the twin to `mirrorPath`, with `--immutable` (restic never
    rewrites a file, so a changed one is corruption, not an update), without
-   `locks/`, `.ssh/` (the twin's own keys, kept in the repository folder),
-   `*.partial`, and files younger than `mirrorMinAge` (15 minutes: the phone
+   `locks/` (`tmp/` for partage), `.ssh/` (the twin's own keys, kept in the
+   repository folder), `*.partial`, and files younger than `mirrorMinAge` (15 minutes: the phone
    uploads each pack in place under its final name, so a younger file may still
    be growing; it comes with the next run), and `--backup-dir <mirrorPath>.removed/<time>`: a file gone from the
    source is moved aside and deleted after `keepRemovedDays` (30).
@@ -264,7 +265,9 @@ Each run:
    them), so this copy fetches them again whole.
 2. Every new file under `data/`, `index/` and `snapshots/` is hashed: restic names
    them by the SHA-256 of their contents, so a mismatch is found without the
-   password. Verified files are remembered and not hashed again.
+   password. Verified files are remembered and not hashed again. For partage,
+   the same with `objects/` and `manifests/`. A layout this client does not
+   know (from a newer server) is refused, not copied unchecked.
 3. A file that does not match its name is downloaded once more, in the same
    run, which tells the two kinds of mismatch apart:
    * **broken copy**: the fresh download matches. The local file was damaged;
@@ -281,12 +284,36 @@ Each run:
      there (a prune). This does not fail the run: whether the file matters is
      the source's own check to say (see the server's alerts).
 4. Reports the files copied, removed and verified, both kinds of mismatch, the
-   snapshot ids present in the copy (what "safe to delete" on the phone relies
-   on) and the copy's size.
+   snapshot ids present in the copy (the names in `snapshots/`, or in
+   `manifests/` for partage; what "safe to delete" on the phone relies on) and
+   the copy's size.
 
 The copy is a normal restic repository:
 `replique-phone snapshots` (or `restic -r <mirrorPath> --no-lock …`) with the
-phone's password.
+phone's password. A copy of partage's store is not: it takes partage's keys to
+read, and `replique-<job>` says so instead of running restic.
+
+**Mirroring partage.** Once partage is paired, open the PC's page on the
+website, pick partage under Mirrors and *Allow mirroring*. Then add the job to
+the PC's configuration, with partage's device id from its page:
+
+```nix
+services.replique.jobs.drive = {
+  kind = "mirror";
+  user = "sigma";
+  mirrorSource = "dev_…"; # partage's device id, from the website
+  mirrorPath = "/home/sigma/Backups/drive";
+  randomizedDelay = "1h";
+  nice = 10;
+  ioIdle = true;
+};
+```
+
+Nothing tells it the source is partage: the server lists it so. With
+`mirrorFrom` (a copy from somewhere else than the listed login), add
+`mirrorLayout = "partage";`. Keep `mirrorPath` out of the PC's own backup
+paths (`/home/sigma/Backups` is excluded): the store is encrypted already, and
+backed up twice it only takes space.
 
 ### Bitwarden copy
 
@@ -341,6 +368,8 @@ Names are 1 to 64 of `a-z`, `0-9`, `-`, `_`.
 | `mirrorRemovedPath` | `null` | Mirror: where removed files go (`<mirrorPath>.removed`). |
 | `keepRemovedDays` | `30` | Mirror: how long removed files are kept. |
 | `mirrorFrom` | `null` | Mirror: an rclone path to copy from instead of the listed login. |
+| `mirrorMinAge` | `"15m"` | Mirror: files on the source younger than this wait for the next run (`"0"` copies everything). |
+| `mirrorLayout` | `null` | Mirror: `"restic"` or `"partage"`, the files checked against their names; `null`: what the server lists, or `"restic"` with `mirrorFrom`. |
 
 ### `services.replique.bitwardenCopy`
 
@@ -362,7 +391,8 @@ Names are 1 to 64 of `a-z`, `0-9`, `-`, `_`.
   really uploads (restic only says what it read), so the website shows its
   upload rate and each job's peak. Plus `replique-<name>.timer` when
   `schedule` is set.
-* `replique-<name>` commands: restic on the job's repository.
+* `replique-<name>` commands: restic on the job's repository (for a mirror of
+  partage, a refusal saying the copy is not a restic repository).
 * The `replique-client` system user and group, the state directory
   (`2770`), and `Include <stateDir>/ssh/include.conf` in `/etc/ssh/ssh_config` (the
   alias works once paired: `sftp replique-storage`).
@@ -497,6 +527,16 @@ The whole configuration, also evaluated by the flake's `example` check
       user = "sigma";
       mirrorSource = "dev_…"; # the phone's device id, from the website
       mirrorPath = "/home/sigma/Backups/phone";
+      randomizedDelay = "1h";
+      nice = 10;
+      ioIdle = true;
+    };
+
+    drive = {
+      kind = "mirror";
+      user = "sigma";
+      mirrorSource = "dev_…"; # partage's device id, from the website
+      mirrorPath = "/home/sigma/Backups/drive";
       randomizedDelay = "1h";
       nice = 10;
       ioIdle = true;

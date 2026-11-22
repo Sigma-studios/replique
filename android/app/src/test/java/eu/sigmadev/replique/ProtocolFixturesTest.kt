@@ -9,6 +9,8 @@ import eu.sigmadev.replique.proto.FinishRun
 import eu.sigmadev.replique.proto.JobKind
 import eu.sigmadev.replique.proto.JobSpec
 import eu.sigmadev.replique.proto.KeepCount
+import eu.sigmadev.replique.proto.MirrorLayout
+import eu.sigmadev.replique.proto.MirrorSource
 import eu.sigmadev.replique.proto.MirrorSources
 import eu.sigmadev.replique.proto.PairRequest
 import eu.sigmadev.replique.proto.PairResponse
@@ -128,6 +130,11 @@ class ProtocolFixturesTest {
             """{"code":"X","device_name":"n","kind":"toaster","ssh_public_key":"k","extra":1}""",
         )
         assertEquals(DeviceKind.Other, r.kind)
+        val p = json.decodeFromString(
+            PairRequest.serializer(),
+            """{"code":"X","device_name":"partage","kind":"partage","ssh_public_key":"k"}""",
+        )
+        assertEquals(DeviceKind.Partage, p.kind)
     }
 
     @Test
@@ -260,8 +267,17 @@ class ProtocolFixturesTest {
     @Test
     fun mirrorSources() {
         val sources = parse("mirror_sources.json", MirrorSources.serializer())
-        assertEquals("Téléphone", sources.sources.single().deviceName)
-        assertTrue(sources.sources.single().storage.knownHosts.isEmpty())
+        val (phone, drive) = sources.sources
+        assertEquals("Téléphone", phone.deviceName)
+        assertTrue(phone.storage.knownHosts.isEmpty())
+        // Without a layout (an older server): a restic repository.
+        assertEquals(MirrorLayout.Restic, phone.layout)
+        assertEquals(MirrorLayout.Partage, drive.layout)
+        val newer = json.decodeFromString(
+            MirrorSource.serializer(),
+            """{"device_id":"d","device_name":"n","layout":"tape","storage":{"host":"h","port":23,"username":"u","repo_path":"/home"}}""",
+        )
+        assertEquals(MirrorLayout.Other, newer.layout)
     }
 
     @Test

@@ -117,6 +117,16 @@ fn jobs() {
         sources.sources[0].device_id,
         mirror.rules.mirror_source.unwrap()
     );
+    // Without a layout (an older server): a restic repository.
+    assert_eq!(sources.sources[0].layout, MirrorLayout::Restic);
+    assert_eq!(sources.sources[1].layout, MirrorLayout::Partage);
+    assert_eq!(DeviceKind::Partage.mirror_layout(), MirrorLayout::Partage);
+    // A layout from a newer server reads as `other`.
+    let newer: MirrorSource = serde_json::from_str(
+        r#"{"device_id":"d","device_name":"n","layout":"tape","storage":{"host":"h","port":23,"username":"u","repo_path":"/home"}}"#,
+    )
+    .unwrap();
+    assert_eq!(newer.layout, MirrorLayout::Other);
 }
 
 #[test]
@@ -204,6 +214,11 @@ fn unknown_fields_and_kinds_are_tolerated() {
     let json = r#"{"code":"X","device_name":"NAS","kind":"toaster","ssh_public_key":"k","from_the_future":1}"#;
     let req: PairRequest = serde_json::from_str(json).unwrap();
     assert_eq!(req.kind, DeviceKind::Other);
+    let json = r#"{"code":"X","device_name":"partage","kind":"partage","ssh_public_key":"k","client_version":"partage 0.1.0"}"#;
+    let req: PairRequest = serde_json::from_str(json).unwrap();
+    assert_eq!(req.kind, DeviceKind::Partage);
+    assert_eq!(req.kind.as_str(), "partage");
+    assert!(!req.kind.uses_restic());
 }
 
 #[test]

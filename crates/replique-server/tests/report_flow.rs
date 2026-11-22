@@ -14,8 +14,8 @@ use common::*;
 use futures_util::StreamExt;
 use replique_proto::{
     Ack, ApiError, BackupSummary, CheckSummary, DeviceConfig, DeviceKind, FinishRun, JobKind,
-    JobRules, JobSpec, MirrorSources, MirrorSummary, PairRequest, PairResponse, Progress,
-    Retention, RunKind, RunStatus, SafeToDelete, StartRun, StartRunReply, paths,
+    JobRules, JobSpec, MirrorLayout, MirrorSources, MirrorSummary, PairRequest, PairResponse,
+    Progress, Retention, RunKind, RunStatus, SafeToDelete, StartRun, StartRunReply, paths,
 };
 use reqwest::StatusCode;
 
@@ -1766,4 +1766,125 @@ async fn a_scheduled_run_that_did_not_start() {
     phone.start("phone", RunKind::Backup, &uuid(), later).await;
     let (_, page) = browser.get(&format!("/devices/{phone_id}")).await;
     assert!(!page.contains("Didn't start"));
+}
+
+/// partage is a device whose folder is its own encrypted store: paired from
+/// its settings, never offered a restic restore, mirrored with its layout.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn partage_device() {
+    let (_mock, hetzner_url) = mock_hetzner().await;
+    let secrets = tempfile::tempdir().unwrap();
+    let token_file = secrets.path().join("hetzner-token");
+    std::fs::write(&token_file, MOCK_TOKEN).unwrap();
+    let server = start(&format!(
+        "id = {MOCK_BOX}\napi_url = \"{hetzner_url}\"\nhetzner_token_file = \"{}\"",
+        token_file.display()
+    ))
+    .await;
+    let browser = Browser::login(&server.url).await;
+    let (_, form) = browser.get("/devices/new").await;
+    assert!(form.contains("value=\"partage\""), "{form}");
+    let add = |name: &'static str, kind: &'static str| {
+        let browser = &browser;
+        async move {
+            let (_, location) = browser
+                .post("/devices", &[("name", name), ("kind", kind)])
+                .await;
+            location.trim_start_matches("/devices/").to_string()
+        }
+    };
+    let drive_id = add("Drive", "partage").await;
+    let (_, page) = browser.get(&format!("/devices/{drive_id}")).await;
+    assert!(page.contains("Connect to Réplique"), "{page}");
+    assert!(!page.contains("replique-client pair"), "{page}");
+    assert!(!page.contains("restic password"), "{page}");
+    let code = pairing_code(&browser, &drive_id).await;
+    let (drive, _) = Device::pair(&server.url, &code, DeviceKind::Partage)
+        .await
+        .unwrap();
+    let pc_id = add("PC", "nixos").await;
+    let code = pairing_code(&browser, &pc_id).await;
+    let (pc, _) = Device::pair(&server.url, &code, DeviceKind::Nixos)
+        .await
+        .unwrap();
+
+    // The PC's page offers partage as a mirror source, like any device; the
+    // listing tells the PC which layout to check.
+    let (status, location) = browser
+        .post(
+            &format!("/devices/{pc_id}/mirrors"),
+            &[("source", &drive_id)],
+        )
+        .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(location.contains("ok="), "{location}");
+    let sources: MirrorSources = pc.get(paths::MIRROR_SOURCES).await.json().await.unwrap();
+    assert_eq!(sources.sources.len(), 1);
+    assert_eq!(sources.sources[0].device_id, drive.id);
+    assert_eq!(sources.sources[0].layout, MirrorLayout::Partage);
+    assert_eq!(sources.sources[0].storage.repo_path, "/home");
+
+    // A sync session and a check, as partage reports them.
+    let manifest = "cd34".repeat(16);
+    let b = drive
+        .start("drive", RunKind::Backup, &uuid(), chrono::Utc::now())
+        .await;
+    let mut done = finish(RunStatus::Success, 0);
+    done.summary = Some(BackupSummary {
+        files_new: 3,
+        data_added: 7_340_032,
+        snapshot_id: Some(manifest.clone()),
+        ..BackupSummary::default()
+    });
+    assert_eq!(drive.finish(&b, &done).await, StatusCode::OK);
+    let c = drive
+        .start("drive", RunKind::Check, &uuid(), chrono::Utc::now())
+        .await;
+    let mut checked = finish(RunStatus::Success, 0);
+    checked.check = Some(CheckSummary {
+        read_data_subset: None,
+        num_errors: 0,
+        snapshot_ids: vec![manifest.clone()],
+    });
+    assert_eq!(drive.finish(&c, &checked).await, StatusCode::OK);
+
+    // Its page: no restic unlock, no mirrors of its own, what it added.
+    let (_, page) = browser.get(&format!("/devices/{drive_id}")).await;
+    assert!(page.contains("partage's own encrypted format"), "{page}");
+    assert!(!page.contains("Unlock to browse"), "{page}");
+    assert!(!page.contains("Allow mirroring"), "{page}");
+    assert!(
+        page.contains("7.3 MB"),
+        "data_added: partage compresses nothing"
+    );
+    let repo = server.app.store.repository_of(&drive_id).unwrap().unwrap();
+    let (status, body) = browser.get(&format!("/repos/{}/unlock", repo.id)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("partage"), "{body}");
+    let about_drive = |alerts: Vec<replique_server::db::Alert>| {
+        alerts
+            .into_iter()
+            .filter(|a| a.device_id.as_deref() == Some(drive_id.as_str()))
+            .collect::<Vec<_>>()
+    };
+    assert!(about_drive(server.app.store.open_alerts().unwrap()).is_empty());
+
+    // A failing check is an integrity alert worded without restic.
+    let c = drive
+        .start("drive", RunKind::Check, &uuid(), chrono::Utc::now())
+        .await;
+    let mut bad = finish(RunStatus::Failed, 1);
+    bad.check = Some(CheckSummary {
+        read_data_subset: None,
+        num_errors: 2,
+        snapshot_ids: vec![manifest],
+    });
+    assert_eq!(drive.finish(&c, &bad).await, StatusCode::OK);
+    let alerts = about_drive(server.app.store.open_alerts().unwrap());
+    let integrity = alerts.iter().find(|a| a.kind == "integrity").unwrap();
+    assert!(
+        integrity.detail.starts_with("The check found 2 errors"),
+        "{}",
+        integrity.detail
+    );
 }

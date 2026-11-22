@@ -9,7 +9,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use replique_proto::{FinishRun, JobKind, RunKind, RunStatus};
+use replique_proto::{DeviceKind, FinishRun, JobKind, RunKind, RunStatus};
 use serde_json::json;
 
 use crate::App;
@@ -232,11 +232,13 @@ pub async fn review_source_mismatches(app: &Arc<App>, job_id: i64) {
         clear(app, &unverified_key).await;
         return;
     };
-    let source = app
-        .store
-        .device(&found.source_device_id)
-        .ok()
-        .flatten()
+    let source_device = app.store.device(&found.source_device_id).ok().flatten();
+    // partage names a file only once its upload is complete, so the restic
+    // explanation (a pack an interrupted upload left behind) does not hold.
+    let partage = source_device
+        .as_ref()
+        .is_some_and(|d| d.kind == DeviceKind::Partage);
+    let source = source_device
         .map(|d| d.name)
         .unwrap_or_else(|| "the source".into());
     let n = found.files.len() as u64;
@@ -258,9 +260,14 @@ pub async fn review_source_mismatches(app: &Arc<App>, job_id: i64) {
             severity: WARNING,
             title: format!("{}: {} broken on {source}'s side", label(&device, &job), plural(n, "file")),
             detail: format!(
-                "{} on {source}'s side {} match their name, probably left over from an interrupted upload; they are left out of this copy. Nothing uses them if {source}'s check passed after they appeared (seen since {}); a prune on {source} removes them.\n{list}",
+                "{} on {source}'s side {} match their name, {}; they are left out of this copy. Nothing uses them if {source}'s check passed after they appeared (seen since {}); a prune on {source} removes them.\n{list}",
                 plural(n, "file"),
                 if n == 1 { "does not" } else { "do not" },
+                if partage {
+                    "damaged on the box or written wrong by partage"
+                } else {
+                    "probably left over from an interrupted upload"
+                },
                 crate::web::fmt::datetime(found.since)
             ),
             device_id: Some(&device.id),
@@ -280,10 +287,12 @@ pub async fn review_source_mismatches(app: &Arc<App>, job_id: i64) {
                 severity: ALERT,
                 title: format!("{}: {source}'s repository not checked since files broke there", label(&device, &job)),
                 detail: format!(
-                    "{} on {source}'s side {} match their name (seen since {}), and no check of {source}'s repository has passed since. If restic uses one of them, the repository is damaged: run a check on {source}.\n{list}",
+                    "{} on {source}'s side {} match their name (seen since {}), and no check of {source}'s repository has passed since. If {} one of them, {}: run a check on {source}.\n{list}",
                     plural(n, "file"),
                     if n == 1 { "does not" } else { "do not" },
-                    crate::web::fmt::datetime(found.since)
+                    crate::web::fmt::datetime(found.since),
+                    if partage { "a manifest refers to" } else { "restic uses" },
+                    if partage { "the store is damaged" } else { "the repository is damaged" },
                 ),
                 device_id: Some(&device.id),
             },
@@ -347,7 +356,15 @@ pub async fn on_run_finished(
     if integrity_problem {
         let detail = match (&finish.check, &finish.mirror) {
             (Some(c), _) if c.num_errors > 0 => {
-                format!("restic check found {} errors. {reason}", c.num_errors)
+                format!(
+                    "{} found {} errors. {reason}",
+                    if device.kind.uses_restic() {
+                        "restic check"
+                    } else {
+                        "The check"
+                    },
+                    c.num_errors
+                )
             }
             (_, Some(m)) if !m.hash_mismatches.is_empty() => format!(
                 "{} files in the mirror do not match their hash:\n{}",

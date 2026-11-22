@@ -34,7 +34,7 @@ Anything else is `403 forbidden`; an unknown or revoked token is `401
 unauthorized`. Revoking one device's token on the website touches no other.
 
 Clients identify themselves with `User-Agent: replique-client/0.1.0` (or
-`replique-android/…`, `facade/…`).
+`replique-android/…`, `facade/…`, `partage/…`).
 
 ## Errors
 
@@ -85,8 +85,9 @@ Body (`pair_request.json`):
 }
 ```
 
-`kind` is `nixos`, `android`, `facade` or `other`. The name and kind chosen on the
-website win; the ones sent here are informative.
+`kind` is `nixos`, `android`, `facade`, `partage` or `other` (an older server
+reads `partage` as `other`). The name and kind chosen on the website win; the
+ones sent here are informative.
 
 The server installs the public key on the device's sub-account (using its
 password once), writes its own key into the read-only twin's
@@ -122,7 +123,8 @@ with its key), to write the twin's `authorized_keys`, then replaces it.
 
 After pairing the device initialises its repository if needed: `restic cat
 config` exits 10 when there is none, then `restic init`. Running that again is
-harmless.
+harmless. façade and partage write their own formats instead (see
+[Storage layout on the Box](#storage-layout-on-the-box)).
 
 ## Declaring jobs
 
@@ -185,6 +187,17 @@ this device's SSH public key to the source's read-only twin, and lists the
 twin's login here, with `repo_path` `/home` (the twin's home is the repository
 folder). The twin cannot write, so restic commands through it need `--no-lock`;
 a copy should skip the folder's `.ssh/`.
+
+`layout` says what the folder holds, so the copy knows which files are named by
+the SHA-256 of their contents and where the snapshots are:
+
+| `layout` | Hash-named files | Snapshot ids | Not worth copying |
+| --- | --- | --- | --- |
+| `restic` (also when absent, from an older server) | `data/`, `index/`, `snapshots/` | the names in `snapshots/` | `locks/` |
+| `partage` (the source is a `partage` device) | `objects/`, `manifests/` | the names in `manifests/` | `tmp/` |
+
+An unknown value reads as `other`; a client that cannot tell which files to
+check refuses to mirror rather than copy unchecked.
 
 ## The phone's rules
 
@@ -385,6 +398,18 @@ configuration; the server never asks for a file.
   writes it through the device's sub-account with a password set for that
   moment only. restic ignores the extra `.ssh` folder in the repository.
 * SSH, SFTP, restic and rclone use port **23** (port 22 is SFTP-only).
+* **partage** (kind `partage`) writes no restic repository but its own
+  encrypted, content-addressed store, in the same `restic` folder: one file per
+  file version in `objects/ab/ab12…ef` and snapshots of the whole tree in
+  `manifests/cd34…01`, each named by the lowercase hex SHA-256 of its bytes,
+  never modified once written (only deleted by its garbage collection), and
+  uploads in progress in `tmp/<random>.partial`, renamed into place once
+  complete. It reports like any device: a job `drive` whose backup runs are its
+  sync sessions (`summary.snapshot_id` the newest manifest's name), check runs
+  listing the manifests they verified in `check.snapshot_ids`, and a run around
+  anything that changes the store (a garbage collection as a `prune` run), or
+  the drift warning fires. It must leave the folder's `.ssh/` alone (the twin's
+  keys, see above). Website restores are restic's, so not offered.
 * Devices with `ssh` use restic's SFTP backend
   (`sftp:<user>@<host>:/home/restic`, port through an SSH host alias or
   `-o sftp.args='-p 23'`). Android has no `ssh`, so it uses restic's rclone

@@ -66,6 +66,9 @@ enum class DeviceKind(val wire: String) {
     Android("android"),
     Facade("facade"),
 
+    /** partage, the file-sharing app: its own encrypted store, not restic. */
+    Partage("partage"),
+
     /** Also what this app reads for a kind added after it was built. */
     Other("other"),
 }
@@ -272,6 +275,21 @@ data class MirrorSource(
     @SerialName("device_id") val deviceId: String,
     @SerialName("device_name") val deviceName: String,
     val storage: StorageInfo,
+    /** Which files are named by their hash; absent (an older server): restic. */
+    val layout: MirrorLayout = MirrorLayout.Restic,
+)
+
+@Serializable(with = MirrorLayoutSerializer::class)
+enum class MirrorLayout(val wire: String) {
+    Restic("restic"),
+    Partage("partage"),
+
+    /** A layout added after this app was built. */
+    Other("other"),
+}
+
+object MirrorLayoutSerializer : LenientEnumSerializer<MirrorLayout>(
+    "MirrorLayout", MirrorLayout.entries, MirrorLayout::wire, MirrorLayout.Other,
 )
 
 // The phone's rules ----------------------------------------------------------

@@ -98,6 +98,20 @@
       nice = 10;
       ioIdle = true;
     };
+
+    # partage's Drive store, copied daily the same way (once partage is paired
+    # and this mirror assigned on the website). The server says it is a partage
+    # store, so the copy checks objects/ and manifests/.
+    drive = {
+      kind = "mirror";
+      user = "sigma";
+      mirrorSource = "dev_01JDA7K3M5N8P2Q4R6S9T1V3WX"; # adjust: partage's device id
+      mirrorPath = "/home/sigma/Backups/drive";
+      schedule = "daily";
+      randomizedDelay = "1h";
+      nice = 10;
+      ioIdle = true;
+    };
   };
 
   # The Bitwarden desktop app's vault, encrypted with the master password, sent

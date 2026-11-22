@@ -32,6 +32,9 @@ demand once you type that backup's password.
   the PC keeps an encrypted byte copy of the phone's repository that it cannot
   read. A file is "safe to delete" from the phone once it is in a verified
   snapshot on Hetzner and that snapshot is in the PC's copy.
+* **partage**, the Drive app, is a device too: it writes its own encrypted,
+  content-addressed store on its sub-account instead of a restic repository,
+  reports like the others, and the PC mirrors it the same way.
 * **Restore always works without Réplique**: restic, the sub-account login and
   the password are enough ([docs/restore.md](docs/restore.md)). On the website, a
   repository can be unlocked for 15 minutes to browse and download files.

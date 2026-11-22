@@ -273,6 +273,18 @@ pub struct BackupSummary {
     pub snapshot_id: Option<String>,
 }
 
+impl BackupSummary {
+    /// What the backup added to the box: restic's packed size, or, from a
+    /// device that does not compress (partage), `data_added`.
+    pub fn bytes_added(&self) -> u64 {
+        if self.data_added_packed > 0 {
+            self.data_added_packed
+        } else {
+            self.data_added
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PruneSummary {
     /// `never-prune`, `keep-deleted` or `versions`.

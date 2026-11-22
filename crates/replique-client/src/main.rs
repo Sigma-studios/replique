@@ -8,7 +8,7 @@ use replique_client::restic::Restic;
 use replique_client::signals::Stop;
 use replique_client::state::State;
 use replique_client::{Error, log, pair, run, status};
-use replique_proto::JobKind;
+use replique_proto::{JobKind, MirrorLayout};
 
 /// Runs restic on this device and reports every run to Réplique.
 #[derive(Parser)]
@@ -149,7 +149,18 @@ fn real_main(cli: Cli) -> Result<i32, Error> {
                     }
                     Restic::for_job(&config, &state, j)?
                 }
-                JobKind::Mirror => Restic::for_mirror(j)?,
+                JobKind::Mirror => {
+                    // A copy of partage's store is no restic repository, and
+                    // restic would only say it cannot open one.
+                    let layout = replique_client::mirror::known_layout(&state, j);
+                    if layout != MirrorLayout::Restic {
+                        return Err(Error::msg(format!(
+                            "{job} copies a {} store, not a restic repository: read it with its own software",
+                            layout.as_str()
+                        )));
+                    }
+                    Restic::for_mirror(j)?
+                }
             };
             use std::os::unix::process::CommandExt;
             let err = restic.command(&args).exec();

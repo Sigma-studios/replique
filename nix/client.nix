@@ -93,7 +93,8 @@ let
           description = ''
             `backup`: restic backup of `paths` into this device's repository.
             `mirror`: an encrypted byte copy of another device's repository (the
-            phone's), pulled through its read-only twin login.
+            phone's) or of partage's store, pulled through its read-only twin
+            login.
           '';
         };
         user = mkOption {
@@ -233,7 +234,7 @@ let
           type = types.nullOr types.str;
           default = null;
           example = "/home/sigma/Backups/phone";
-          description = "Mirror: where the copy lives (a plain restic repository).";
+          description = "Mirror: where the copy lives (a plain restic repository, or a copy of partage's store).";
         };
         mirrorRemovedPath = mkOption {
           type = types.nullOr types.str;
@@ -255,6 +256,21 @@ let
           type = types.nullOr types.str;
           default = null;
           description = "Mirror: an rclone path to copy from instead of the login the server lists (a NAS share).";
+        };
+        mirrorLayout = mkOption {
+          type = types.nullOr (
+            types.enum [
+              "restic"
+              "partage"
+            ]
+          );
+          default = null;
+          description = ''
+            Mirror: what the source holds, which decides the files checked
+            against their names (`restic`: `data/`, `index/`, `snapshots/`;
+            `partage`: `objects/`, `manifests/`). null: what the server lists
+            for the source, or `restic` with `mirrorFrom`.
+          '';
         };
       };
     }
@@ -296,6 +312,7 @@ let
       keep_removed_days = job.keepRemovedDays;
       mirror_from = job.mirrorFrom;
       mirror_min_age = job.mirrorMinAge;
+      mirror_layout = job.mirrorLayout;
     };
 
   configFile = pkgs.writeText "replique-client.json" (
