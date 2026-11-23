@@ -22,9 +22,9 @@ demand once you type that backup's password.
 * **One repository per device**, each on its own sub-account with its own restic
   password, which only the device and your password manager know. Backups keep
   running when Réplique is down; reports wait in a spool and arrive later.
-* **Devices are added on the website only.** Réplique creates the sub-account
-  (and a read-only twin) through Hetzner's API, then pairs the device with a QR
-  code or a one-line command. Each device reports with its own revocable token.
+* **Devices are added on the website (or the server's command line).** Réplique
+  creates the sub-account (and a read-only twin) through Hetzner's API, then
+  pairs the device with a QR code or a one-line command. Each device reports with its own revocable token.
 * **Deleting on a device never deletes in its backups.** The default retention,
   `keep-deleted`, only lets old versions of files that still exist age out; the
   phone never prunes at all.

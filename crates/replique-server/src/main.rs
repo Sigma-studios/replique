@@ -5,7 +5,7 @@ use std::sync::Arc;
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 use replique_server::config::Config;
-use replique_server::{App, auth, ssh};
+use replique_server::{App, auth, cli, ssh};
 
 #[derive(Parser)]
 #[command(name = "replique-server", version, about = "Réplique's server")]
@@ -48,13 +48,49 @@ enum Command {
         #[arg(long)]
         host_key: String,
     },
+    /// Lists the devices: id, name, kind, state and sub-account.
+    Devices {
+        /// Prints JSON instead of aligned columns.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Adds a device as the website's Add device does (its sub-account and
+    /// read-only twin on the box), and prints its pairing code.
+    AddDevice {
+        #[arg(long)]
+        name: String,
+        #[arg(long, value_parser = cli::KINDS)]
+        kind: String,
+        /// An existing sub-account to adopt (its username), instead of
+        /// creating one.
+        #[arg(long)]
+        adopt: Option<String>,
+    },
+    /// Prints a fresh pairing code for a device (its id or name), replacing
+    /// the previous one.
+    PairingCode { device: String },
+    /// Lets one device mirror another's repository, as the device page's
+    /// "allow mirroring" does.
+    AssignMirror {
+        /// The device that copies (id or name); it must be paired.
+        mirror: String,
+        /// The device copied (id or name).
+        source: String,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    // Logs go to stderr: the bridge's stdout is an SFTP stream.
+    // Logs go to stderr: the bridge's stdout is an SFTP stream, and the
+    // device commands' is their answer.
     let default = match cli.command {
-        Some(Command::SftpBridge { .. }) => "warn",
+        Some(
+            Command::SftpBridge { .. }
+            | Command::Devices { .. }
+            | Command::AddDevice { .. }
+            | Command::PairingCode { .. }
+            | Command::AssignMirror { .. },
+        ) => "warn",
         _ => "info,russh=warn,russh_sftp=warn",
     };
     tracing_subscriber::fmt()
@@ -113,5 +149,32 @@ fn main() -> anyhow::Result<()> {
             let conn = ssh::connect(&endpoint, ssh::Auth::Key(&key), trust).await?;
             ssh::bridge(conn).await
         }),
+        Command::Devices { json } => {
+            let app = cli::open(Config::load(&cli.config)?)?;
+            print!("{}", cli::devices(&app, json)?);
+            Ok(())
+        }
+        Command::AddDevice { name, kind, adopt } => {
+            let kind = cli::parse_kind(&kind)?;
+            let app = cli::open(Config::load(&cli.config)?)?;
+            print!(
+                "{}",
+                runtime.block_on(cli::add_device(&app, &name, kind, adopt))?
+            );
+            Ok(())
+        }
+        Command::PairingCode { device } => {
+            let app = cli::open(Config::load(&cli.config)?)?;
+            print!("{}", runtime.block_on(cli::pairing_code(&app, &device))?);
+            Ok(())
+        }
+        Command::AssignMirror { mirror, source } => {
+            let app = cli::open(Config::load(&cli.config)?)?;
+            print!(
+                "{}",
+                runtime.block_on(cli::assign_mirror(&app, &mirror, &source))?
+            );
+            Ok(())
+        }
     }
 }

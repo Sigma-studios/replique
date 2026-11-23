@@ -9,6 +9,7 @@
 pub mod alerts;
 pub mod api;
 pub mod auth;
+pub mod cli;
 pub mod config;
 pub mod db;
 pub mod events;
@@ -104,10 +105,6 @@ impl App {
         if let Some(hash) = &admin_hash {
             argon2::PasswordHash::new(hash)
                 .map_err(|e| anyhow!("the admin password hash is not an argon2 hash: {e}"))?;
-        } else {
-            tracing::warn!(
-                "no admin password hash configured (admin_password_hash_file or REPLIQUE_ADMIN_PASSWORD_HASH): nobody can log in"
-            );
         }
         if let Some(path) = &config.storage_box.hetzner_token_file {
             config::read_secret_file(path)?;
@@ -222,6 +219,11 @@ pub async fn serve(app: Arc<App>) -> anyhow::Result<()> {
         app.config.listen,
         app.config.public_url
     );
+    if app.admin_hash.is_none() {
+        tracing::warn!(
+            "no admin password hash configured (admin_password_hash_file or REPLIQUE_ADMIN_PASSWORD_HASH): nobody can log in"
+        );
+    }
     spawn_background(&app);
     axum::serve(listener, router(app))
         .with_graceful_shutdown(shutdown())

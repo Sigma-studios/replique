@@ -102,6 +102,33 @@ restic must be on the `PATH` (or set `[restore] restic`).
 
 `replique-server check-config` validates a configuration file and exits.
 
+## Command line
+
+What the website does for devices can also be done from a shell where the server
+runs, without the admin password: whoever can run commands there can read the
+master key and the database anyway. In the Docker container, with façade or
+plain Docker:
+
+```sh
+facade exec replique replique-server devices
+docker exec replique replique-server add-device --name PC --kind nixos
+```
+
+| Command | Does |
+| --- | --- |
+| `devices [--json]` | Lists the devices: id, name, kind, state (paired, not paired, revoked) and sub-account. |
+| `add-device --name <name> --kind <nixos\|android\|facade\|partage\|other> [--adopt <username>]` | Add device: creates the sub-account and its read-only twin (or adopts one), and prints the device's id, its pairing code, the code's expiry and the server's URL. |
+| `pairing-code <device>` | New pairing code: a fresh code, which replaces the previous one, printed the same way. |
+| `assign-mirror <mirror> <source>` | Allow mirroring: `<mirror>`, paired, may copy `<source>`'s repository. |
+
+A `<device>` is its id or its exact name in any case; a name several devices
+share is refused with their ids. The commands read the same configuration as the
+server (`--config`, `REPLIQUE_CONFIG`, `REPLIQUE_*` variables, which `docker exec`
+inherits) and work on its database while it runs; they refuse to start if there
+is no database where the configuration points, rather than create a new one.
+Answers go to stdout, logs and errors to stderr. The website shows what they
+did at its next refresh.
+
 ## How it reaches the Storage Box
 
 Each device has its own sub-account, home `replique/<owner>/<device>`, SSH only,
