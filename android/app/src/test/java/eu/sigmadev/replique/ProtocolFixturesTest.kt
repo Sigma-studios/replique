@@ -146,7 +146,7 @@ class ProtocolFixturesTest {
         assertEquals(WatchedFiles.aegis(), c.watched.single())
         assertEquals(listOf("apk", "iso"), c.folders[1].excludeExtensions)
         assertEquals(listOf("pdf", "odt", "txt"), c.folders[2].onlyExtensions)
-        assertEquals(Conditions(unmeteredOnly = true, chargingOnly = true, minBatteryPercent = 30), c.conditions)
+        assertEquals(Conditions(unmeteredOnly = false, mobileDataLimitMb = 1000, chargingOnly = true, minBatteryPercent = 30), c.conditions)
         assertEquals(24, c.intervalHours)
         assertEquals(Retention.NeverPrune, c.retention)
         // The fixture's global excludes are exactly the crate's defaults.
@@ -164,6 +164,8 @@ class ProtocolFixturesTest {
         val d = DeviceConfig.androidDefault()
         assertEquals(listOf("/storage/emulated/0"), d.folders.map { it.path })
         assertEquals(24, d.intervalHours)
+        // Like the crate's Conditions::default(): mobile data up to 1 GB a run.
+        assertEquals(Conditions(unmeteredOnly = false, mobileDataLimitMb = 1000), d.conditions)
     }
 
     @Test

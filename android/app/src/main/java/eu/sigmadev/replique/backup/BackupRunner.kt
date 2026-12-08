@@ -29,15 +29,20 @@ import eu.sigmadev.replique.restic.Restic
 import eu.sigmadev.replique.restic.ResticMessage
 import eu.sigmadev.replique.restic.ResticPaths
 import eu.sigmadev.replique.restic.ResticResult
+import eu.sigmadev.replique.ui.Format
 import java.io.File
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
@@ -51,6 +56,8 @@ data class Outcome(
     val skipped: String? = null,
     /** The backup hit [BackupRunner.run]'s deadline: schedule a continuation. */
     val stoppedAtDeadline: Boolean = false,
+    /** The backup sent its allowance of mobile data: the rest waits for Wi-Fi. */
+    val stoppedAtMobileLimit: Boolean = false,
     /**
      * New timing rules arrived during the run: the schedule is redone with
      * them once the run's worker is done, not during the run, since redoing
@@ -85,8 +92,15 @@ class BackupRunner(
      * as `interrupted` and the next run continues from what was uploaded.
      * [canReadStorage] is false without "All files access": the run is then
      * reported as failed with that reason rather than backing up nothing.
+     * [mobileDataLimit] is how much the backup may send while [isMetered]
+     * (mobile data); it then stops the same way, reported as `interrupted`.
      */
-    suspend fun run(deadline: Instant? = null, canReadStorage: Boolean = true): Outcome {
+    suspend fun run(
+        deadline: Instant? = null,
+        canReadStorage: Boolean = true,
+        mobileDataLimit: Long? = null,
+        isMetered: () -> Boolean = { false },
+    ): Outcome {
         if (!mutex.tryLock()) return Outcome(skipped = "Une sauvegarde est déjà en cours.")
         pendingReschedule = null
         try {
@@ -98,13 +112,19 @@ class BackupRunner(
             val config = refreshConfig(api)
             val restic = Restic(paths, RepositoryAccess(pairing.storage, secrets.sshPrivateKey, secrets.resticPassword), pairing.resticHost)
 
-            val (backup, atDeadline) = backup(api, restic, config, deadline, canReadStorage)
+            val (backup, stop) = backup(api, restic, config, deadline, canReadStorage, mobileDataLimit?.let { MobileDataCap(it, isMetered) })
             var check: RunRecord? = null
             if (backup.status == RunStatus.Success || backup.status == RunStatus.Partial) {
                 check = check(api, restic, config)
             }
             refreshSafeToDelete(api, pairing)
-            return Outcome(backup = backup, check = check, stoppedAtDeadline = atDeadline, reschedule = pendingReschedule)
+            return Outcome(
+                backup = backup,
+                check = check,
+                stoppedAtDeadline = stop == EarlyStop.Deadline,
+                stoppedAtMobileLimit = stop == EarlyStop.MobileData,
+                reschedule = pendingReschedule,
+            )
         } finally {
             live.value = LiveRun()
             mutex.unlock()
@@ -141,7 +161,8 @@ class BackupRunner(
         config: DeviceConfig,
         deadline: Instant?,
         canReadStorage: Boolean,
-    ): Pair<RunRecord, Boolean> = coroutineScope {
+        mobileCap: MobileDataCap?,
+    ): Pair<RunRecord, EarlyStop?> = coroutineScope {
         val clientRunId = UUID.randomUUID().toString()
         val startedAt = clock()
         report(api, SpoolEntry.Start(clientRunId, startRun(clientRunId, config.job, RunKind.Backup, startedAt)))
@@ -152,7 +173,9 @@ class BackupRunner(
         var summary: BackupSummary? = null
         val lastProgressSent = AtomicLong(0)
         val meter = uploadMeter()
-        var atDeadline = false
+        val atMobileLimit = AtomicBoolean(false)
+        var resticJob: Job? = null
+        var stop: EarlyStop? = null
 
         fun finishWith(status: RunStatus, exitCode: Int, message: String?) = FinishRun(
             status = status,
@@ -169,14 +192,14 @@ class BackupRunner(
 
         val finish: FinishRun = try {
             precheck(restic, config, canReadStorage)?.let { (code, message) ->
-                return@coroutineScope record(api, clientRunId, RunKind.Backup, startedAt, finishWith(RunStatus.fromResticExit(code), code, message)) to false
+                return@coroutineScope record(api, clientRunId, RunKind.Backup, startedAt, finishWith(RunStatus.fromResticExit(code), code, message)) to null
             }
             val plan = BackupPlan.from(config)
             if (plan.paths.isEmpty()) {
                 return@coroutineScope record(
                     api, clientRunId, RunKind.Backup, startedAt,
                     finishWith(RunStatus.Failed, 1, "Aucun dossier à sauvegarder n'existe sur ce téléphone."),
-                ) to false
+                ) to null
             }
             val args = backupArgs(plan, restic)
             live.value = live.value.copy(phase = "Analyse des fichiers…")
@@ -188,6 +211,9 @@ class BackupRunner(
                             .copy(bytesUploaded = sent?.sent, uploadBytesPerSec = sent?.bytesPerSec)
                         live.value = live.value.copy(progress = progress, phase = null)
                         maybeSendProgress(api, clientRunId, progress, lastProgressSent)
+                        if (mobileCap != null && sent != null && mobileCap.reached(sent.sent) && atMobileLimit.compareAndSet(false, true)) {
+                            resticJob?.cancel()
+                        }
                     }
                     is ResticMessage.Summary -> summary = message.summary
                     is ResticMessage.Error -> {
@@ -199,13 +225,28 @@ class BackupRunner(
                 }
             }
             val remaining = deadline?.let { Duration.between(clock(), it).toMillis().coerceAtLeast(0) }
-            val result: ResticResult? = if (remaining == null) {
-                restic.run(args, onMessage = onMessage)
-            } else {
-                withTimeoutOrNull(remaining) { restic.run(args, onMessage = onMessage) }
+            // restic runs as a child job, so that reaching the mobile data
+            // limit can stop it (gently: see Restic.run) without stopping
+            // the run; null when it was stopped that way.
+            suspend fun runRestic(): ResticResult? = coroutineScope {
+                val job = async { restic.run(args, onMessage = onMessage) }
+                resticJob = job
+                try {
+                    job.await()
+                } catch (e: CancellationException) {
+                    if (atMobileLimit.get() && isActive) null else throw e
+                }
             }
-            if (result == null) {
-                atDeadline = true
+            val result: ResticResult? = if (remaining == null) {
+                runRestic()
+            } else {
+                withTimeoutOrNull(remaining) { runRestic() }
+            }
+            if (result == null && atMobileLimit.get()) {
+                stop = EarlyStop.MobileData
+                finishWith(RunStatus.Interrupted, Restic.EXIT_INTERRUPTED, mobileLimitMessage(mobileCap!!.sentOnMobile))
+            } else if (result == null) {
+                stop = EarlyStop.Deadline
                 finishWith(RunStatus.Interrupted, Restic.EXIT_INTERRUPTED, DEADLINE_MESSAGE)
             } else {
                 val status = RunStatus.fromResticExit(result.exitCode)
@@ -223,8 +264,11 @@ class BackupRunner(
             }
             throw e
         }
-        record(api, clientRunId, RunKind.Backup, startedAt, finish) to atDeadline
+        record(api, clientRunId, RunKind.Backup, startedAt, finish) to stop
     }
+
+    /** Why a backup stopped before restic was done. */
+    enum class EarlyStop { Deadline, MobileData }
 
     /**
      * What must hold before restic runs: storage readable, repository present
@@ -414,6 +458,9 @@ class BackupRunner(
 
         const val DEADLINE_MESSAGE =
             "Arrêtée à la limite quotidienne d'Android pour les transferts en arrière-plan (6 h par 24 h); la prochaine sauvegarde reprend où celle-ci s'est arrêtée."
+        fun mobileLimitMessage(sent: Long) =
+            "Arrêtée après ${Format.bytes(sent)} envoyés sur les données mobiles (la limite par sauvegarde) ; la suite partira en Wi-Fi."
+
         const val STOPPED_MESSAGE = "Arrêtée par Android ou depuis l'application; la prochaine sauvegarde reprend où celle-ci s'est arrêtée."
 
         /** The job the phone declares: its rules as the website shows them. */

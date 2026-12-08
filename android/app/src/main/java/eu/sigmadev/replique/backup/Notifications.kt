@@ -81,6 +81,9 @@ object Notifications {
 
     fun skipped(context: Context, text: String) = post(context, ID_SKIPPED, CHANNEL_SKIPPED, "La sauvegarde n'a pas démarré", text)
 
+    /** A backup stopped at the mobile data limit; the rest waits for Wi-Fi. */
+    fun paused(context: Context, text: String) = post(context, ID_SKIPPED, CHANNEL_SKIPPED, "La sauvegarde attend le Wi-Fi", text)
+
     /** What a finished backup sent: the size of what changed since the last one. */
     fun done(context: Context, record: eu.sigmadev.replique.data.RunRecord) {
         val changes = buildList {

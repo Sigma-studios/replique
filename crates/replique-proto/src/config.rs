@@ -113,6 +113,11 @@ pub struct Conditions {
     /// Only on an unmetered network (Wi-Fi, Ethernet).
     #[serde(default = "yes")]
     pub unmetered_only: bool,
+    /// Without `unmetered_only`: how much one run may send over a metered
+    /// network (mobile data), in MB. The phone then stops cleanly and the
+    /// rest waits for Wi-Fi. None: no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mobile_data_limit_mb: Option<u64>,
     #[serde(default = "yes")]
     pub charging_only: bool,
     /// Do not start below this battery level (ignored while charging).
@@ -120,14 +125,20 @@ pub struct Conditions {
     pub min_battery_percent: Option<u8>,
 }
 
+/// What a phone may send on mobile data per run, by default.
+pub const DEFAULT_MOBILE_DATA_LIMIT_MB: u64 = 1000;
+
 fn yes() -> bool {
     true
 }
 
 impl Default for Conditions {
     fn default() -> Self {
+        // Mobile data up to 1 GB a run: a night away from Wi-Fi still gets
+        // its (usually small) backup, and a big one waits for Wi-Fi.
         Conditions {
-            unmetered_only: true,
+            unmetered_only: false,
+            mobile_data_limit_mb: Some(DEFAULT_MOBILE_DATA_LIMIT_MB),
             charging_only: true,
             min_battery_percent: None,
         }

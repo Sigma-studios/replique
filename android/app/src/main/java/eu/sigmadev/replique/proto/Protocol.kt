@@ -331,7 +331,7 @@ data class DeviceConfig(
             job = "phone",
             folders = listOf(FolderRule(path = ANDROID_SHARED_STORAGE)),
             excludes = ANDROID_DEFAULT_EXCLUDES,
-            conditions = Conditions(),
+            conditions = Conditions(unmeteredOnly = false, mobileDataLimitMb = Conditions.DEFAULT_MOBILE_DATA_LIMIT_MB),
             intervalHours = 24,
             retention = Retention.NeverPrune,
         )
@@ -350,9 +350,18 @@ data class FolderRule(
 @Serializable
 data class Conditions(
     @SerialName("unmetered_only") val unmeteredOnly: Boolean = true,
+    /** Without [unmeteredOnly]: MB one run may send on mobile data; null, no limit. */
+    @SerialName("mobile_data_limit_mb") val mobileDataLimitMb: Long? = null,
     @SerialName("charging_only") val chargingOnly: Boolean = true,
     @SerialName("min_battery_percent") val minBatteryPercent: Int? = null,
-)
+) {
+    /** What one run may send on mobile data, in bytes: null for no limit. */
+    val mobileDataLimitBytes: Long? get() = if (unmeteredOnly) null else mobileDataLimitMb?.let { it * 1_000_000 }
+
+    companion object {
+        const val DEFAULT_MOBILE_DATA_LIMIT_MB = 1000L
+    }
+}
 
 // Runs -----------------------------------------------------------------------
 

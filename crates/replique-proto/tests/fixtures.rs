@@ -134,6 +134,8 @@ fn device_config() {
     let config: DeviceConfig = round_trip("device_config.json");
     assert_eq!(config.retention, Retention::NeverPrune);
     assert_eq!(config.conditions.min_battery_percent, Some(30));
+    assert!(!config.conditions.unmetered_only);
+    assert_eq!(config.conditions.mobile_data_limit_mb, Some(1000));
     assert_eq!(
         config.daily_at.as_deref().and_then(parse_daily_at),
         Some((2, 0))

@@ -208,13 +208,17 @@ has an `ETag`; the app sends it back as `If-None-Match` and gets `304` while
 nothing changed. Until the admin edits anything, the server answers with
 `DeviceConfig::android_default()`: all of `/storage/emulated/0` minus
 `Android/data`, `Android/obb`, thumbnails, the media store's trash and pending
-files, and caches; daily; on unmetered networks while charging; `never-prune`.
+files, and caches; daily; while charging, on any network but with at most
+1000 MB per run on metered ones (`mobile_data_limit_mb`); `never-prune`.
 
 Each folder can add its own excludes, a maximum file size, extensions to skip, or
 a list of the only extensions to keep. `conditions` apply to scheduled runs, not
 to "Back up now". `daily_at` (`"02:00"`, the phone's own time) runs the backup
 once a day at that time instead of every `interval_hours`; a run due while the
-conditions are not met waits for them.
+conditions are not met waits for them. Without `unmetered_only`,
+`mobile_data_limit_mb` (absent: no limit) caps what one run sends on a metered
+network; the phone then stops the backup (`interrupted`) and sends the rest on
+an unmetered one.
 
 `watched` lists files another app writes now and then, whose newest should not
 get old: `name` (`Aegis backups`), `folder`, `pattern` (file names in that

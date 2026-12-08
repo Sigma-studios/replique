@@ -20,7 +20,7 @@
     "cache",
     "Cache"
   ],
-  "conditions": { "unmetered_only": true, "charging_only": true, "min_battery_percent": 30 },
+  "conditions": { "unmetered_only": false, "mobile_data_limit_mb": 1000, "charging_only": true, "min_battery_percent": 30 },
   "interval_hours": 24,
   "daily_at": "02:00",
   "retention": { "policy": "never-prune" },

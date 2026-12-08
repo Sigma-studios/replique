@@ -68,8 +68,8 @@ fun HomeScreen(app: RepliqueApp, modifier: Modifier = Modifier) {
     val pending = remember(resumed, state) { app.spool.pending() }
 
     val nextRun by remember {
-        WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(Scheduler.SCHEDULED)
-            .map { infos -> infos.firstOrNull { it.state == WorkInfo.State.ENQUEUED }?.nextScheduleTimeMillis }
+        WorkManager.getInstance(context).getWorkInfosByTagFlow(Scheduler.SCHEDULED)
+            .map { infos -> infos.filter { it.state == WorkInfo.State.ENQUEUED }.minOfOrNull { it.nextScheduleTimeMillis } }
     }.collectAsStateWithLifecycle(initialValue = null)
 
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -213,8 +213,12 @@ private fun RunSummary(run: RunRecord?, empty: String) {
 }
 
 private fun conditionsText(config: DeviceConfig): String {
-    val parts = mutableListOf("toutes les ${config.intervalHours} h")
-    if (config.conditions.unmeteredOnly) parts += "en Wi-Fi"
+    val parts = mutableListOf(config.dailyAt?.let { "chaque jour à $it" } ?: "toutes les ${config.intervalHours} h")
+    val mobile = config.conditions.mobileDataLimitBytes
+    when {
+        config.conditions.unmeteredOnly -> parts += "en Wi-Fi"
+        mobile != null -> parts += "${Format.bytes(mobile)} au plus sur les données mobiles"
+    }
     if (config.conditions.chargingOnly) parts += "en charge"
     config.conditions.minBatteryPercent?.let { parts += "batterie ≥ $it %" }
     return parts.joinToString(", ").replaceFirstChar { it.uppercase() }

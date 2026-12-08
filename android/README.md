@@ -99,25 +99,41 @@ the app resets the allowance (Android does the same).
 
 ## When it runs
 
-Daily by default, on Wi-Fi with the phone plugged in. In the phone rules on the
-website, **Every night at** picks a time instead (`02:00`, the phone's own
-time). Home shows the next run, and during a run the upload rate (`Envoi`), from
-Android's count of what the app sent; the website shows it too.
+Daily by default, with the phone plugged in, on Wi-Fi or on up to 1 GB of
+mobile data. In the phone rules on the website, **Every night at** picks a time
+instead (`02:00`, the phone's own time). Home shows the next run, and during a
+run the upload rate (`Envoi`), from Android's count of what the app sent; the
+website shows it too.
+
+A time of day is booked as a one-off work for the next such time, and every
+run books the next one as it ends. A periodic work would drift: WorkManager
+counts its period from when the last run happened, so a night that waited for
+Wi-Fi until 12:58 moved every later night to 12:58, when the phone is rarely
+plugged in.
+
+**On mobile data, at most (MB per run)** (1000 by default) lets a run go on
+mobile data and stops it cleanly once it has sent that much there (the same
+way as at Android's daily limit), reported as `interrupted`: the rest goes on
+Wi-Fi, where the next run picks up what was already uploaded. Only what is sent
+while on mobile data counts. "Only on Wi-Fi" never uses mobile data; "Back up
+now" has no limit.
 
 "While charging" means plugged in, checked by the app when the run comes due:
 Android's own charging condition is false for a phone held at a charge limit
 (80%), which skipped every night of a phone protecting its battery. A run that
 finds the phone on battery (or below the minimum battery level) does not start:
 the app says so in a quiet notification, tells Réplique (the job's card shows
-why it is late), and runs as soon as the phone charges. The same goes for
-Android refusing to start it, or its daily allowance for background transfers
-being used up.
+why it is late), and looks again every 30 minutes until a backup goes through.
+It does not wait for Android's charging condition, which on such a phone turns
+true only now and then and made JobScheduler start and stop the work hundreds
+of times a minute. Android refusing to start a run, or its daily allowance for
+background transfers being used up, is reported the same way.
 
 When a backup finishes, a quiet notification says what it sent: the size of
 what changed since the last one, and how many files are new or modified.
 
 Rule changes from the website that touch the timing (the time, the interval,
-the Wi-Fi condition) redo the schedule after the run that fetched them; other
+the network and charging conditions) redo the schedule after the run that fetched them; other
 changes leave the schedule alone.
 
 ## What is backed up, and what is not

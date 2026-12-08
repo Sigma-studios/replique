@@ -1319,9 +1319,10 @@ pub async fn rules_form(
                         label { "Every night at" span.hint { "the phone's time; empty: every so many hours" } input type="time" name="daily_at" value=[config.daily_at.as_deref()]; }
                         label { "Every (hours)" span.hint { "when no time is set" } input type="number" name="interval_hours" min="1" value=(config.interval_hours) required; }
                         label { "Minimum battery (%)" span.hint { "ignored while charging" } input type="number" name="min_battery_percent" min="0" max="100" value=[config.conditions.min_battery_percent]; }
+                        label { "On mobile data, at most (MB per run)" span.hint { "then it stops and the rest waits for Wi-Fi; empty: no limit" } input type="number" name="mobile_data_limit_mb" min="0" value=[config.conditions.mobile_data_limit_mb]; }
                     }
                     div.row style="margin-top: 0.6rem" {
-                        label.inline { input type="checkbox" name="unmetered_only" value="1" checked[config.conditions.unmetered_only]; "Only on Wi-Fi (unmetered)" }
+                        label.inline { input type="checkbox" name="unmetered_only" value="1" checked[config.conditions.unmetered_only]; "Only on Wi-Fi (unmetered), never mobile data" }
                         label.inline { input type="checkbox" name="charging_only" value="1" checked[config.conditions.charging_only]; "Only while charging" }
                     }
                     p.small.muted { "Conditions apply to scheduled runs, not to “Back up now”. Retention is always never-prune on the phone, which is what makes “free up space” safe." }
@@ -1416,6 +1417,16 @@ pub fn parse_rules(pairs: &[(String, String)]) -> Result<DeviceConfig, String> {
         }
         None => None,
     };
+    let mobile_data_limit_mb = match get("mobile_data_limit_mb")
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        Some(v) => Some(
+            v.parse::<u64>()
+                .map_err(|_| "The mobile data limit is a number of MB.")?,
+        ),
+        None => None,
+    };
     let min_battery_percent = match get("min_battery_percent")
         .map(str::trim)
         .filter(|v| !v.is_empty())
@@ -1501,6 +1512,7 @@ pub fn parse_rules(pairs: &[(String, String)]) -> Result<DeviceConfig, String> {
         excludes: lines(get("excludes").unwrap_or("")),
         conditions: Conditions {
             unmetered_only: get("unmetered_only").is_some(),
+            mobile_data_limit_mb,
             charging_only: get("charging_only").is_some(),
             min_battery_percent,
         },
@@ -2140,6 +2152,7 @@ mod tests {
             ("interval_hours", "12"),
             ("daily_at", "02:30:00"),
             ("unmetered_only", "1"),
+            ("mobile_data_limit_mb", "1000"),
             ("excludes", ".thumbnails\n\n.cache"),
             ("path_0", "/storage/emulated/0/DCIM"),
             ("max_mb_0", "500"),
@@ -2154,6 +2167,7 @@ mod tests {
         let c = parse_rules(&pairs).unwrap();
         assert_eq!(c.interval_hours, 12);
         assert!(c.conditions.unmetered_only && !c.conditions.charging_only);
+        assert_eq!(c.conditions.mobile_data_limit_mb, Some(1000));
         assert_eq!(c.excludes, [".thumbnails", ".cache"]);
         assert_eq!(c.folders.len(), 1);
         assert_eq!(c.folders[0].max_file_size_bytes, Some(500_000_000));
