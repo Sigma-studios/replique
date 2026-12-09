@@ -351,7 +351,7 @@ Names are 1 to 64 of `a-z`, `0-9`, `-`, `_`.
 | `generatedExcludesFor` | `[ ]` | Folders scanned for build output before each run. |
 | `requireMounts` | `[ ]` | Refuse to run unless these are mountpoints. |
 | `schedule` | `"daily"` | Timer `OnCalendar`; `null` for a manual job. |
-| `persistent` | `true` | Timer `Persistent=`. |
+| `persistent` | `true` | Timer `Persistent=`; also runs the job again at boot when its last run did not end well (below). |
 | `randomizedDelay` | `null` | Timer `RandomizedDelaySec=`, e.g. `"1h"`. |
 | `retention.policy` | `"keep-deleted"` | `"keep-deleted"`, `"versions"` or `"never-prune"`. |
 | `retention.keep` | `{ daily = 7; weekly = 4; monthly = 12; }` | `last`, `hourly`, `daily`, `weekly`, `monthly`, `yearly` (a count or `"unlimited"`), `within` (`"14d"`). Setting it replaces the default as a whole. |
@@ -391,6 +391,11 @@ Names are 1 to 64 of `a-z`, `0-9`, `-`, `_`.
   really uploads (restic only says what it read), so the website shows its
   upload rate and each job's peak. Plus `replique-<name>.timer` when
   `schedule` is set.
+* With any `persistent` scheduled job, `replique-boot-retry.timer`, 5 minutes
+  after boot: each such job whose last backup or mirror ended `interrupted`,
+  `failed`, `lost` or `lock_failed` is started again. `Persistent=` only catches
+  up a schedule the machine was off for: a run it started and then lost (shut
+  down in the middle of it) would otherwise wait for the next schedule.
 * `replique-<name>` commands: restic on the job's repository (for a mirror of
   partage, a refusal saying the copy is not a restic repository).
 * The `replique-client` system user and group, the state directory

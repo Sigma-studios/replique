@@ -329,6 +329,22 @@ let
     lib.mapAttrsToList (_: j: j.user) (lib.filterAttrs (_: j: j.inhibitSleep) jobs)
   );
 
+  # Scheduled jobs whose last run, when it did not end well, is run again at
+  # boot: `Persistent=` catches up a schedule the machine was off for, not a
+  # run it started and lost (the machine shut down in the middle of it).
+  bootRetryJobs = lib.filterAttrs (_: j: j.schedule != null && j.persistent) jobs;
+  bootRetry = pkgs.writeShellScript "replique-boot-retry" ''
+    status=$(${exe} status --json) || exit 0
+    for job in ${lib.escapeShellArgs (lib.attrNames bootRetryJobs)}; do
+      kind=$(${lib.getExe pkgs.jq} -r --arg j "$job" '.[$j] | (.backup // .mirror).status // empty' <<<"$status")
+      case $kind in
+        interrupted|failed|lost|lock_failed)
+          echo "replique-$job: last run $kind, running it again"
+          systemctl start --no-block "replique-$job.service" ;;
+      esac
+    done
+  '';
+
   command = name: job: [
     exe
     (if job.kind == "mirror" then "mirror" else "run")
@@ -529,59 +545,81 @@ in
         '';
       };
 
-      systemd.services = lib.mapAttrs' (
-        name: job:
-        lib.nameValuePair "replique-${name}" {
-          description = "Réplique ${job.kind} job ${name}";
-          wants = [ "network-online.target" ];
-          after = [ "network-online.target" ];
-          # A rebuild must not kill a backup that is running.
-          restartIfChanged = false;
-          environment = {
-            REPLIQUE_CONFIG = "/etc/replique/client.json";
-            RESTIC_CACHE_DIR = "/var/cache/replique-${name}";
+      systemd.services =
+        lib.mapAttrs' (
+          name: job:
+          lib.nameValuePair "replique-${name}" {
+            description = "Réplique ${job.kind} job ${name}";
+            wants = [ "network-online.target" ];
+            after = [ "network-online.target" ];
+            # A rebuild must not kill a backup that is running.
+            restartIfChanged = false;
+            environment = {
+              REPLIQUE_CONFIG = "/etc/replique/client.json";
+              RESTIC_CACHE_DIR = "/var/cache/replique-${name}";
+            };
+            serviceConfig = {
+              Type = "oneshot";
+              User = job.user;
+              SupplementaryGroups = [ "replique-client" ];
+              ExecStart = utils.escapeSystemdExecArgs (
+                lib.optionals job.inhibitSleep [
+                  "${config.systemd.package}/bin/systemd-inhibit"
+                  "--what=sleep"
+                  "--mode=block"
+                  "--who=Réplique"
+                  "--why=Backup job ${name}"
+                ]
+                ++ command name job
+              );
+              CacheDirectory = "replique-${name}";
+              CacheDirectoryMode = "0700";
+              # Counts the job's own traffic: restic reports what it read, not
+              # what it uploaded, and the client turns this counter into the
+              # upload rate and peak the website shows.
+              IPAccounting = true;
+              # On shutdown the client waits for restic to stop and reports the run
+              # interrupted (spooled if the network is already gone).
+              TimeoutStopSec = "2min";
+            }
+            // optionalAttrs (job.nice != null) { Nice = job.nice; }
+            // optionalAttrs job.ioIdle { IOSchedulingClass = "idle"; };
+          }
+        ) jobs
+        // optionalAttrs (bootRetryJobs != { }) {
+          replique-boot-retry = {
+            description = "Réplique: run again the jobs whose last run did not end well";
+            environment.REPLIQUE_CONFIG = "/etc/replique/client.json";
+            path = [ config.systemd.package ];
+            serviceConfig = {
+              Type = "oneshot";
+              ExecStart = bootRetry;
+            };
           };
-          serviceConfig = {
-            Type = "oneshot";
-            User = job.user;
-            SupplementaryGroups = [ "replique-client" ];
-            ExecStart = utils.escapeSystemdExecArgs (
-              lib.optionals job.inhibitSleep [
-                "${config.systemd.package}/bin/systemd-inhibit"
-                "--what=sleep"
-                "--mode=block"
-                "--who=Réplique"
-                "--why=Backup job ${name}"
-              ]
-              ++ command name job
-            );
-            CacheDirectory = "replique-${name}";
-            CacheDirectoryMode = "0700";
-            # Counts the job's own traffic: restic reports what it read, not
-            # what it uploaded, and the client turns this counter into the
-            # upload rate and peak the website shows.
-            IPAccounting = true;
-            # On shutdown the client waits for restic to stop and reports the run
-            # interrupted (spooled if the network is already gone).
-            TimeoutStopSec = "2min";
-          }
-          // optionalAttrs (job.nice != null) { Nice = job.nice; }
-          // optionalAttrs job.ioIdle { IOSchedulingClass = "idle"; };
-        }
-      ) jobs;
+        };
 
-      systemd.timers = lib.mapAttrs' (
-        name: job:
-        lib.nameValuePair "replique-${name}" {
-          description = "Réplique ${job.kind} job ${name}";
-          wantedBy = [ "timers.target" ];
-          timerConfig = {
-            OnCalendar = job.schedule;
-            Persistent = job.persistent;
+      systemd.timers =
+        lib.mapAttrs' (
+          name: job:
+          lib.nameValuePair "replique-${name}" {
+            description = "Réplique ${job.kind} job ${name}";
+            wantedBy = [ "timers.target" ];
+            timerConfig = {
+              OnCalendar = job.schedule;
+              Persistent = job.persistent;
+            }
+            // optionalAttrs (job.randomizedDelay != null) { RandomizedDelaySec = job.randomizedDelay; };
           }
-          // optionalAttrs (job.randomizedDelay != null) { RandomizedDelaySec = job.randomizedDelay; };
-        }
-      ) (lib.filterAttrs (_: j: j.schedule != null) jobs);
+        ) (lib.filterAttrs (_: j: j.schedule != null) jobs)
+        // optionalAttrs (bootRetryJobs != { }) {
+          replique-boot-retry = {
+            description = "Réplique: run again the jobs whose last run did not end well";
+            wantedBy = [ "timers.target" ];
+            # Late enough for the network and a `Persistent=` catch-up to be
+            # under way: starting a job already running does nothing.
+            timerConfig.OnBootSec = "5min";
+          };
+        };
     })
   ];
 }

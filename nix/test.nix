@@ -5,7 +5,8 @@
 # existing key and password (`--adopt`, as the PC will), backs up, prunes and
 # checks; a job whose mount is missing is refused; the mirror copies the
 # repository through the login /mirror-sources lists; reports made while the
-# server is down arrive once it is back.
+# server is down arrive once it is back; at boot, a job whose last run was
+# interrupted runs again.
 #
 #   nix build .#checks.x86_64-linux.vm -L     (needs KVM)
 { pkgs, self }:
@@ -192,5 +193,22 @@ pkgs.testers.runNixOSTest {
         client.fail("ls /var/lib/replique-client/spool/*.json")
         backups = [r for r in runs("backup") if r["finish"]["status"] == "success"]
         assert len(backups) == 3, backups
+
+    with subtest("at boot, a job whose last run was lost to a shutdown runs again"):
+        client.succeed("systemctl list-timers | grep -F replique-boot-retry.timer")
+        # Last run fine: nothing to do.
+        client.succeed("systemctl start replique-boot-retry.service")
+        client.fail("journalctl -u replique-boot-retry.service | grep -F 'running it again'")
+        # As the PC's backup, killed by a poweroff in the middle.
+        client.succeed(
+            "${pkgs.jq}/bin/jq '.backup.status = \"interrupted\"' /var/lib/replique-client/runs/home.json > /tmp/home.json"
+            " && cat /tmp/home.json > /var/lib/replique-client/runs/home.json"
+        )
+        client.succeed("systemctl start replique-boot-retry.service")
+        client.succeed("journalctl -u replique-boot-retry.service | grep -F 'replique-home: last run interrupted, running it again'")
+        client.wait_until_succeeds("sudo -u alice replique-client status | grep -E 'home +backup +success'", timeout=120)
+        client.wait_until_succeeds("! systemctl is-active replique-home.service", timeout=120)
+        backups = [r for r in runs("backup") if r["finish"]["status"] == "success"]
+        assert len(backups) == 4, backups
   '';
 }
